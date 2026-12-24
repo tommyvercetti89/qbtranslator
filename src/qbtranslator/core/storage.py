@@ -30,12 +30,19 @@ DEFAULT_CONFIG = {
     "ocr_hotkey": "ctrl+alt+o",
     "ocr_enabled": False,
     "ocr_language": "auto",
-    "autostart": True,
+    "autostart": False,
     "tray_icon": True,
     "target_lang": "tr",
+    "second_lang": "en",
     "source_lang": "auto",
     "engine": "google",
     "backup_engines": False,
+    "local_only": False,
+    "sensitive_check": True,
+    "theme": "system",
+    "update_check": "ask",
+    "update_last_check": "",
+    "update_skipped": "",
     "clipboard_monitor": False,
     "restore_clipboard": True,
     "popup_autohide_seconds": 8,
@@ -52,6 +59,13 @@ DEFAULT_CONFIG = {
 
 # Diskte DPAPI ile şifreli tutulan ayarlar
 SECRET_KEYS = ("libretranslate_api_key", "llm_api_key")
+# Yalnızca bu değerleri alabilen ayarlar
+CHOICES = {
+    "engine": tuple(ENGINE_LABELS),
+    "theme": ("system", "light", "dark"),
+    "update_check": ("ask", "on", "off"),
+    "ui_language": ("system", "tr", "en"),
+}
 READ_ATTEMPTS = 5
 READ_RETRY_DELAY = 0.1
 
@@ -73,9 +87,11 @@ def _validate_config_value(key: str, value, default):
                 return max(1, min(5000, value))
             return value
     elif isinstance(default, str):
+        allowed = CHOICES.get(key)
         if isinstance(value, str) and not (
-            (key == "engine" and value not in ENGINE_LABELS)
+            (allowed and value not in allowed)
             or (key == "target_lang" and value in ("", "auto"))
+            or (key == "second_lang" and value == "auto")
         ):
             return value
     logger.warning("config: '%s' değeri geçersiz; varsayılan kullanılıyor.", key)
@@ -125,6 +141,9 @@ class Store:
         self._lock = threading.RLock()
         self.last_error = ""
         self._unreadable: set[str] = set()
+        config_path = DATA_DIR / "config.json"
+        # İlk açılış ekranı yalnızca hiç ayar dosyası yoksa gösterilir.
+        self.is_new = not (config_path.exists() or self._backup_path(config_path).exists())
         raw_config = self._load_json("config.json", {})
         self.config = _validate_config(raw_config if isinstance(raw_config, dict) else {})
         self._unlock_secrets()

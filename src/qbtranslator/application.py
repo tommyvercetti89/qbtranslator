@@ -18,7 +18,7 @@ from qbtranslator.core.applog import setup_logging
 from qbtranslator.core.paths import ASSETS_DIR, DATA_DIR
 from qbtranslator.core.single_instance import SingleInstance
 from qbtranslator.ui.main_window import MainWindow
-from qbtranslator.ui.theme import QSS
+from qbtranslator.ui.theme import FONT_FAMILIES, FONT_SIZE, apply_theme
 
 
 def create_application(argv: list[str] | None = None) -> QApplication:
@@ -27,12 +27,10 @@ def create_application(argv: list[str] | None = None) -> QApplication:
     app.setOrganizationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
     app.setStyle("Fusion")
-    font = QFont("Segoe UI", 10)
-    font.setPointSizeF(10.5)
-    font.setWeight(QFont.Weight.Medium)
-    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    font = QFont(list(FONT_FAMILIES))
+    font.setPixelSize(FONT_SIZE)
     app.setFont(font)
-    app.setStyleSheet(QSS)
+    apply_theme(app, "system")
     app.setQuitOnLastWindowClosed(False)
 
     icon_path = ASSETS_DIR / "QBTranslator.ico"
@@ -186,11 +184,12 @@ def main(argv: list[str] | None = None) -> int:
         window.start_in_background()
     else:
         window.show()
+        QTimer.singleShot(0, window.offer_first_run)
 
     if "--smoke" in flags:
-        QTimer.singleShot(1800, window._quit_app)
+        QTimer.singleShot(1800, window.quit_app)
     if "--smoke-translate" in flags:
-        QTimer.singleShot(800, window._smoke_translate)
+        QTimer.singleShot(800, window.smoke_translate)
     code = app.exec()
     if window.has_running_tasks():
         # Süren bir ağ isteği (LLM'de 60 saniyeye kadar) QThreadPool'un yıkımını

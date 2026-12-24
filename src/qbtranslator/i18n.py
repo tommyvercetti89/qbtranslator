@@ -7,8 +7,6 @@ import json
 import locale
 from pathlib import Path
 
-from qbtranslator.core.appinfo import APP_NAME
-
 SUPPORTED = ("tr", "en")
 SYSTEM = "system"
 _LOCALES_DIR = Path(__file__).resolve().parent / "locales"
@@ -95,11 +93,3 @@ def ui_language_options() -> list[tuple[str, str]]:
         ("tr", t("language.tr")),
         ("en", t("language.en")),
     ]
-
-
-def app_title() -> str:
-    return t("app.name")
-
-
-def app_name() -> str:
-    return APP_NAME

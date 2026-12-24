@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QTextBrowser
+from PySide6.QtCore import QEvent, QPointF, QRect, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent, QMouseEvent, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication
 
 from qbtranslator import i18n
-from qbtranslator.ui.detail_dialog import TranslationDetailDialog
 from qbtranslator.ui.hotkey_dialog import HotkeyCaptureDialog, key_to_token
-from qbtranslator.ui.language_picker import LanguagePickerDialog
-from qbtranslator.ui.region_selector import RegionSelector
+from qbtranslator.ui.language_picker import LanguageButton, LanguagePicker
+from qbtranslator.ui.region_selector import RegionSelector, crop
 from qbtranslator.ui.study_dialog import StudyDialog
 
 
@@ -79,33 +77,53 @@ class LanguagePickerTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_accent_insensitive_search_and_selection(self) -> None:
+    def tearDown(self) -> None:
         i18n.set_language("tr")
-        dialog = LanguagePickerDialog(None, "en", "tr")
-        try:
-            dialog.search.setText("turkce")
-            codes = [
-                dialog.list.item(index).data(Qt.UserRole)
-                for index in range(dialog.list.count())
-            ]
-            self.assertIn("tr", codes)
-            dialog.list.setCurrentRow(codes.index("tr"))
-            dialog._accept_selected()
-            self.assertEqual(dialog.selected_code, "tr")
-            self.assertEqual(dialog.result(), 1)
-        finally:
-            dialog.deleteLater()
 
-    def test_empty_search_disables_save(self) -> None:
+    def _codes(self, picker: LanguagePicker) -> list[str]:
+        return [picker.list.item(row).data(Qt.UserRole) for row in range(picker.list.count())]
+
+    def test_accent_insensitive_search_and_enter(self) -> None:
+        i18n.set_language("tr")
+        picker = LanguagePicker(None, "en")
+        picked: list[str] = []
+        picker.picked.connect(picked.append)
+        self.assertEqual(picker.list.currentItem().text(), "İngilizce")
+        picker.search.setText("turkce")
+        self.assertEqual(self._codes(picker)[0], "tr")
+        picker.search.returnPressed.emit()
+        self.assertEqual(picked, ["tr"])
+
+    def test_no_match_picks_nothing(self) -> None:
+        picker = LanguagePicker(None, "en")
+        picked: list[str] = []
+        picker.picked.connect(picked.append)
+        picker.search.setText("zzzzzz")
+        picker.search.returnPressed.emit()
+        self.assertEqual((picker.list.count(), picked), (0, []))
+        picker.close()
+
+    def test_arrow_keys_move_the_selection_while_typing(self) -> None:
+        picker = LanguagePicker(None, "")
+        for key, row in ((Qt.Key_Down, 1), (Qt.Key_Down, 2), (Qt.Key_Up, 1)):
+            QApplication.sendEvent(picker.search, _key(key))
+            self.assertEqual(picker.list.currentRow(), row)
+        picker.close()
+
+    def test_button_reports_only_user_choices(self) -> None:
         i18n.set_language("en")
-        dialog = LanguagePickerDialog(None, "en", "en")
-        try:
-            dialog.search.setText("zzzzzz")
-            self.assertEqual(dialog.list.count(), 0)
-            self.assertFalse(dialog.ok_button.isEnabled())
-            self.assertIn("0", dialog.count.text())
-        finally:
-            dialog.deleteLater()
+        button = LanguageButton("Source", "auto", (("Auto-detect", "auto"),))
+        changes: list[str] = []
+        button.code_changed.connect(changes.append)
+        button.set_code("auto", detected="de")
+        self.assertEqual((button.text(), button.code), ("German (detected)", "auto"))
+        self.assertEqual(changes, [])
+        # Algılanan dil gösterilirken yeniden "otomatik" seçmek de geçerli bir seçimdir.
+        button._on_picked("auto")
+        button._on_picked("auto")
+        self.assertEqual(changes, ["auto"])
+        self.assertEqual(button.text(), "Auto-detect")
+        button.deleteLater()
 
 
 class StudyDialogTests(unittest.TestCase):
@@ -166,79 +184,71 @@ class StudyDialogTests(unittest.TestCase):
             dialog.deleteLater()
 
 
-class DetailDialogTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_shows_source_and_translation(self) -> None:
-        dialog = TranslationDetailDialog(
-            None, FakeApp(), "Merhaba dünya", "Hello world", "tr -> en"
-        )
-        try:
-            browsers = dialog.findChildren(QTextBrowser)
-            self.assertEqual(len(browsers), 2)
-            self.assertEqual(browsers[0].toPlainText(), "Merhaba dünya")
-            self.assertEqual(browsers[1].toPlainText(), "Hello world")
-        finally:
-            dialog.deleteLater()
-
-
 class RegionSelectorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_selection_rectangle(self) -> None:
-        selector = RegionSelector()
-        try:
-            selector._start = QPoint(10, 20)
-            selector._current = QPoint(110, 220)
-            rect = selector._selection_rect()
-            self.assertEqual(rect.x(), 10)
-            self.assertEqual(rect.y(), 20)
-            # QRect iki noktayı da kapsar; 10..110 aralığı 101 pikseldir.
-            self.assertEqual(rect.width(), 101)
-            self.assertEqual(rect.height(), 201)
-        finally:
-            selector.deleteLater()
+    def setUp(self) -> None:
+        self.selector = RegionSelector()
+        self.events: list = []
+        self.selector.cancelled.connect(lambda: self.events.append("cancelled"))
+        self.selector.selected.connect(self.events.append)
 
-    def test_escape_emits_cancelled(self) -> None:
-        selector = RegionSelector()
-        cancelled: list[bool] = []
-        selector.cancelled.connect(lambda: cancelled.append(True))
-        try:
-            selector.keyPressEvent(_key(Qt.Key_Escape))
-            self.assertEqual(cancelled, [True])
-        finally:
-            if not selector._done:
-                selector.deleteLater()
+    def tearDown(self) -> None:
+        self.selector.cancel()
 
-    def test_release_reports_physical_cursor_region(self) -> None:
-        selector = RegionSelector()
-        selector._start = QPoint(10, 20)
-        selector._current = QPoint(110, 220)
-        selector._start_physical = (100, 200)
-        selected: list[tuple] = []
-        selector.region_selected.connect(lambda region: selected.append(region))
-        event = QMouseEvent(
-            QEvent.MouseButtonRelease,
-            QPointF(110, 220),
-            QPointF(300, 400),
-            Qt.LeftButton,
-            Qt.LeftButton,
-            Qt.NoModifier,
+    def _mouse(self, overlay, name: str, x: int, y: int, button=Qt.LeftButton) -> None:
+        kind = {
+            "press": QEvent.MouseButtonPress,
+            "move": QEvent.MouseMove,
+            "release": QEvent.MouseButtonRelease,
+        }[name]
+        point = QPointF(x, y)
+        event = QMouseEvent(kind, point, point, button, button, Qt.NoModifier)
+        getattr(overlay, f"mouse{name.capitalize()}Event")(event)
+
+    def test_every_screen_has_an_overlay(self) -> None:
+        screens = QGuiApplication.screens()
+        self.assertEqual(
+            [o.geometry() for o in self.selector.overlays], [s.geometry() for s in screens]
         )
-        try:
-            with patch(
-                "qbtranslator.ui.region_selector.get_cursor_pos",
-                return_value=(300, 400),
-            ):
-                selector.mouseReleaseEvent(event)
-            self.assertEqual(selected, [(100, 200, 200, 200)])
-        finally:
-            if not selector._done:
-                selector.deleteLater()
+
+    def test_drag_returns_the_selected_pixels(self) -> None:
+        overlay = self.selector.overlays[0]
+        self._mouse(overlay, "press", 110, 120)
+        self._mouse(overlay, "move", 60, 70)
+        self._mouse(overlay, "release", 10, 20)
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual((self.events[0].width(), self.events[0].height()), (101, 101))
+        self.assertEqual(self.selector.overlays, [])
+
+    def test_small_drag_right_click_escape_and_close_cancel(self) -> None:
+        for action in (
+            lambda o: (self._mouse(o, "press", 10, 10), self._mouse(o, "release", 14, 14)),
+            lambda o: self._mouse(o, "press", 10, 10, Qt.RightButton),
+            lambda o: o.keyPressEvent(_key(Qt.Key_Escape)),
+            lambda o: o.close(),
+        ):
+            self.selector = RegionSelector()
+            events: list[str] = []
+            self.selector.cancelled.connect(lambda events=events: events.append("cancelled"))
+            self.selector.show()
+            action(self.selector.overlays[0])
+            self.assertEqual(events, ["cancelled"])
+
+    def test_crop_uses_physical_pixels_on_scaled_screens(self) -> None:
+        shot = QPixmap(300, 150)
+        shot.setDevicePixelRatio(1.5)
+        shot.fill(QColor("white"))
+        painter = QPainter(shot)
+        painter.fillRect(QRect(20, 20, 40, 20), QColor("red"))
+        painter.end()
+        part = crop(shot, QRect(20, 20, 40, 20))
+        self.assertEqual((part.width(), part.height(), part.devicePixelRatio()), (60, 30, 1.0))
+        image = part.toImage()
+        for x, y in ((0, 0), (59, 29)):
+            self.assertEqual(image.pixelColor(x, y).name(), "#ff0000")
 
 
 if __name__ == "__main__":

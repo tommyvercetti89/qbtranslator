@@ -48,6 +48,9 @@ Security rules for contributors:
 - Start external programs with an absolute path, never with a bare name.
 - Send HTTP requests through the helpers in `core/translator.py`. They limit
   schemes, redirects and response size.
+- Never open or download an address taken from an update response. Build it from
+  `appinfo.RELEASES_URL`.
+- Do not write text that the user confirmed as private to the history or the log.
 - Pass `forget=True` to the storage layer when data is deleted, so that no copy
   stays in the backup file.
 

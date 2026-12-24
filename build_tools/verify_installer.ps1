@@ -29,6 +29,19 @@ $selftest = Start-Process $exe -ArgumentList "--selftest" -Wait -PassThru
 if ($selftest.ExitCode -ne 0) { throw "Installed selftest failed" }
 Write-Host "selftest: OK"
 
+# Autostart is off by default, so nothing may be registered on a first start.
+Start-Process $exe -ArgumentList "--background"
+Start-Sleep -Seconds 8
+if (-not (Get-Process QBTranslator -ErrorAction SilentlyContinue)) { throw "Application did not start" }
+if (Get-RunValue) { throw "Autostart was enabled without asking" }
+Start-Process $exe -ArgumentList "--quit" -Wait
+for ($i = 0; $i -lt 20 -and (Get-Process QBTranslator -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+if (Get-Process QBTranslator -ErrorAction SilentlyContinue) { throw "Application did not quit" }
+Write-Host "first start: OK"
+
+# With the setting on, the entry must be created and then removed by the uninstaller.
+New-Item -ItemType Directory -Force $env:QB_DATA_DIR | Out-Null
+[IO.File]::WriteAllText((Join-Path $env:QB_DATA_DIR "config.json"), '{"autostart": true}')
 Start-Process $exe -ArgumentList "--background"
 Start-Sleep -Seconds 8
 if (-not (Get-Process QBTranslator -ErrorAction SilentlyContinue)) { throw "Application did not stay in the background" }

@@ -1,7 +1,8 @@
 # Feature Parity: Tkinter 1.0.0 vs PySide6 2.0.0
 
-This document compares the archived Tkinter application with the active PySide6
-rewrite. Status values:
+This document compares the archived Tkinter application with version 2.0.0 of the
+PySide6 rewrite. It is kept as a historical record; later changes, such as the new
+interface in 2.2.0, are listed in [CHANGELOG.md](../CHANGELOG.md). Status values:
 
 - `Var`: present and working
 - `Kismi`: partially present or behaves differently

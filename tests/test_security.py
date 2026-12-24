@@ -14,7 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QMimeData, Qt
-from PySide6.QtWidgets import QApplication, QTextEdit
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit
+from window_case import WindowCase
 
 from qbtranslator import i18n
 from qbtranslator.core import ocr, powershell, secretbox, storage, translator, win32util
@@ -291,49 +292,35 @@ class LocalDataTests(unittest.TestCase):
         self.assertEqual(self._files_containing("gizli kelime"), [])
 
 
-class WindowSecurityTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        os.environ["QB_DISABLE_AUTOSTART"] = "1"
-        cls.app = QApplication.instance() or QApplication([])
-
+class WindowSecurityTests(WindowCase):
     def setUp(self) -> None:
-        from qbtranslator.ui.main_window import MainWindow
+        super().setUp()
+        self.open_window()
 
-        self.temp_dir = Path(tempfile.mkdtemp(prefix="qb_window_security_"))
-        self._old_data_dir = storage.DATA_DIR
-        storage.DATA_DIR = self.temp_dir
-        config = {
-            "ui_language": "en",
-            "hotkey": "ctrl+alt+shift+f9",
-            "tray_icon": False,
-            "autostart": False,
-        }
-        (self.temp_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
-        self.window = MainWindow()
-
-    def tearDown(self) -> None:
-        self.window._force_quit = True
-        self.window._shutdown()
-        self.window.deleteLater()
-        self.app.processEvents()
-        storage.DATA_DIR = self._old_data_dir
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-        i18n.set_language("tr")
+    def test_no_label_interprets_html(self) -> None:
+        self.window.show_page("settings")
+        self.window.popups.translate(UNC_IMAGE)
+        roots = (self.window, self.window.popups.popup)
+        labels = [label for root in roots for label in root.findChildren(QLabel)]
+        self.assertGreater(len(labels), 40)
+        for label in labels:
+            self.assertEqual(label.textFormat(), Qt.PlainText, label.text())
 
     def test_pasted_html_becomes_plain_text(self) -> None:
         data = QMimeData()
         data.setHtml(UNC_IMAGE)
         data.setText("metin")
-        QTextEdit.insertFromMimeData(self.window.input_text, data)
-        self.assertNotIn("<img", self.window.input_text.toHtml())
-        self.assertEqual(self.window.input_text.toPlainText(), "metin")
+        field = self.window.translate_page.input
+        QPlainTextEdit.insertFromMimeData(field, data)
+        self.assertEqual(field.toPlainText(), "metin")
 
     def test_history_tooltips_are_escaped(self) -> None:
         self.window.store.add_history(UNC_IMAGE, UNC_IMAGE, "en", "tr", "google")
-        self.window._reload_history()
-        for widget in (self.window.history_list, self.window.recent_list):
-            self.assertNotIn("<img", widget.item(0).toolTip())
+        self.window._refresh_history()
+        model = self.window.history_page.list.model
+        self.assertNotIn("<img", model.data(model.index(0, 0), Qt.ToolTipRole))
+        self.window.notify(UNC_IMAGE * 10, True)
+        self.assertNotIn("<img", self.window.status_label.toolTip())
 
     def test_csv_export_neutralizes_formulas(self) -> None:
         self.window.store.add_word('=HYPERLINK("http://x","tikla")', "@a", "en", "tr")
@@ -342,7 +329,7 @@ class WindowSecurityTests(unittest.TestCase):
             "qbtranslator.ui.main_window.QFileDialog.getSaveFileName",
             return_value=(str(target), "CSV (*.csv)"),
         ):
-            self.window._export_words_csv()
+            self.window._export_words()
         with open(target, encoding="utf-8-sig", newline="") as handle:
             row = list(csv.reader(handle))[1]
         self.assertTrue(row[0].startswith("'="))

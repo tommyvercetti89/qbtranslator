@@ -1,6 +1,6 @@
 # QBTranslator
 
-**Sürüm 2.1.0. PySide6 ile yazılmış hızlı ve yerel öncelikli Windows çeviri uygulaması.**
+**Sürüm 2.2.0. PySide6 ile yazılmış hızlı ve yerel öncelikli Windows çeviri uygulaması.**
 
 [English README](README.md)
 
@@ -8,20 +8,24 @@ QBTranslator, herhangi bir uygulamada seçtiğiniz metni global kısayolla çevi
 sonucu imlecin yanında gösterir. Ekran bölgesi seçerek OCR ile metin okuyabilir ve
 aynı balonda çevirebilir. Geçmiş ve kayıtlı kelimeler bilgisayarınızda kalır.
 
-![QBTranslator ana pencere](docs/images/main-window.png)
+![QBTranslator ana pencere](docs/images/main-window-tr.png)
 
-## Öne çıkanlar
+## Özellikler
 
-- Qt tabanlı koyu arayüz ve okunaklı tipografi
-- Global kısayolla seçili metni çevirme
-- Tam ekran seçim katmanıyla OCR çevirisi
-- Aranabilir, aksan duyarsız hedef dil seçici
-- Google Translate, MyMemory, LibreTranslate, Lingva ve LLM motorları
-- Geçmiş arama, detay, kopyalama, kelime kaydetme ve silme
-- Kelime arama, CSV dışa aktarma ve kart çalışma modu
-- Pano izleme, sistem tepsisi, otomatik başlatma ve tek örnek
-- Türkçe ve İngilizce arayüz
-- Yerel JSON depolama, yedekleme ve bozuk veri kurtarma
+- Herhangi bir uygulamada metin seçip `Ctrl+Alt+T` tuşlarına basın. Çeviri imlecin
+  yanındaki balonda açılır.
+- Metin zaten hedef dildeyse ikinci dilinize çevrilir.
+- `Ctrl+Alt+O` ile ekranda bir alan seçin, içindeki yazı çevrilsin. Bu özellik
+  Ayarlar'dan açılır. Yazıyı Windows OCR kendi bilgisayarınızda okur.
+- Motorlar: Google Translate, MyMemory, LibreTranslate, Lingva ve OpenAI uyumlu LLM'ler
+  (Ollama, LM Studio gibi).
+- Ayarlar, her motorun metni hangi sunucuya gönderdiğini gösterir. "Yalnızca yerel"
+  açıkken bilgisayarınızda çalışmayan motorlar kullanılmaz.
+- Pano izleme varsayılan olarak kapalıdır. Açıksa parola, kart numarası, IBAN, kimlik
+  numarası veya anahtara benzeyen metin siz onaylamadan gönderilmez.
+- Aranabilir geçmiş ve kelime listesi, CSV olarak kaydetme ve kartlarla çalışma.
+- Açık ve koyu tema, Türkçe ve İngilizce arayüz.
+- Ayarlar değiştirildiği anda kaydedilir, son değişiklik geri alınabilir.
 
 ## İndirme
 
@@ -37,6 +41,9 @@ En son sürümü
 Kurulum sürümünde Python gerekmez. OCR için ilgili Windows OCR dil paketi
 kurulmalıdır. Windows OCR kullanılamıyorsa Tesseract isteğe bağlı yedek olarak
 kullanılabilir.
+
+İlk açılışta diller ve çeviri motoru sorulur. Siz açmadıkça uygulama Windows ile
+başlamaz ve güncelleme denetlemez.
 
 ## Kaynaktan çalıştırma
 
@@ -75,8 +82,13 @@ Tek dosya sürüm ilk açılışta geçici dizine çıkarma yaptığı için bir
 - Telemetri veya arka plan yüklemesi yoktur.
 - Çevrilen metin yalnızca Ayarlar'da seçilen motora gönderilir. Yedek motorlar
   açıksa hata durumunda sırayla MyMemory, Lingva, LibreTranslate ve Google'a da
-  gider. Gizlilik için yerel LLM kullanıyorsanız yedek motorları kapalı tutun.
-- Pano izleme, parola yöneticilerinin gizli işaretlediği içeriği atlar.
+  gider. "Yalnızca yerel" ayarı bunu tamamen engeller.
+- Pano izleme, parola yöneticilerinin gizli işaretlediği içeriği atlar ve gizli veriye
+  benzeyen metinde önce sorar. Denetim bilgisayarınızda yapılır, yaygın biçimleri tanır
+  ve bazılarını kaçırabilir.
+- Güncelleme denetimi isteğe bağlıdır. Günde bir kez GitHub'dan son sürüm numarası
+  okunur; GitHub, her web isteğinde olduğu gibi IP adresinizi görür. Kendiliğinden bir
+  şey indirilmez ve kurulmaz.
 - Geçmiş, kelimeler ve ayarlar `%LOCALAPPDATA%\QBTranslator\data` altında tutulur.
 - API anahtarları yerel `config.json` dosyasında Windows DPAPI ile şifrelenir;
   yalnızca aynı bilgisayardaki aynı Windows hesabı okuyabilir.

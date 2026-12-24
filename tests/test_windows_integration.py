@@ -13,6 +13,8 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from qbtranslator.core import ocr
+from qbtranslator.core.win32util import GlobalHotkey
+from qbtranslator.ui.screen_capture import recognize_image
 
 IS_WINE = hasattr(ctypes.windll.ntdll, "wine_get_version")
 
@@ -29,47 +31,42 @@ class PowerShellTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def _image(self, width: int, height: int, background: str, text: str = "") -> str:
-        image = QImage(width, height, QImage.Format_RGB32)
+    def _image(self, background: str, text: str) -> QImage:
+        image = QImage(700, 200, QImage.Format_RGB32)
         image.fill(QColor(background))
-        if text:
-            painter = QPainter(image)
-            painter.setPen(QColor("white" if background == "black" else "black"))
-            painter.setFont(QFont("Arial", 40))
-            painter.drawText(QRect(0, 0, width, height), Qt.AlignCenter, text)
-            painter.end()
-        path = str(self.temp_dir / f"{background}_{width}.png")
-        self.assertTrue(image.save(path))
-        return path
+        painter = QPainter(image)
+        painter.setPen(QColor("white" if background == "black" else "black"))
+        painter.setFont(QFont("Arial", 40))
+        painter.drawText(QRect(0, 0, 700, 200), Qt.AlignCenter, text)
+        painter.end()
+        return image
 
-    def test_preprocess_detects_dark_image_and_scales(self) -> None:
-        target = str(self.temp_dir / "out.png")
-        source = self._image(400, 100, "black")
-        self.assertEqual(ocr.preprocess_image(source, target, "auto", 2), "invert")
-        result = QImage(target)
-        self.assertEqual((result.width(), result.height()), (800, 200))
-        self.assertGreater(result.pixelColor(10, 10).lightness(), 200)
+    def test_windows_ocr_reads_light_and_dark_text(self) -> None:
+        for background in ("white", "black"):
+            text, error = recognize_image(self._image(background, "HELLO WORLD"), "en")
+            if error:
+                self.skipTest(f"Windows OCR kullanılamıyor: {error}")
+            self.assertIn("HELLO", text.upper(), background)
 
-    def test_preprocess_keeps_aspect_ratio_of_wide_image(self) -> None:
-        target = str(self.temp_dir / "out.png")
-        source = self._image(3840, 500, "white")
-        self.assertEqual(ocr.preprocess_image(source, target, "auto", 2), "normal")
-        result = QImage(target)
-        self.assertEqual((result.width(), result.height()), (6000, 781))
-
-    def test_windows_ocr_reads_text(self) -> None:
-        text, error = ocr.ocr_image_file(self._image(700, 200, "white", "HELLO WORLD"), "en")
+    def test_ocr_falls_back_to_later_images(self) -> None:
+        """İlk görüntüde yazı yoksa aynı süreçte sıradaki görüntü denenir."""
+        paths = []
+        for name, text in (("a.png", ""), ("b.bmp", "HELLO WORLD")):
+            paths.append(str(self.temp_dir / name))
+            self.assertTrue(self._image("white", text).save(paths[-1]))
+        text, error = ocr.recognize_files(paths, "en")
         if error:
             self.skipTest(f"Windows OCR kullanılamıyor: {error}")
         self.assertIn("HELLO", text.upper())
 
-    def test_screen_capture(self) -> None:
-        target = str(self.temp_dir / "capture.png")
-        error = ocr.capture_region_to_png(0, 0, 60, 40, target)
-        if error:
-            self.skipTest(f"Ekran yakalanamıyor: {error}")
-        result = QImage(target)
-        self.assertEqual((result.width(), result.height()), (60, 40))
+
+@unittest.skipIf(IS_WINE, "Wine kısayolu ikinci kez serbest bırakmıyor")
+class HotkeyTests(unittest.TestCase):
+    def test_shortcut_can_be_registered_again(self) -> None:
+        listener = GlobalHotkey()
+        for _attempt in range(3):
+            self.assertTrue(listener.start("ctrl+alt+shift+f11", lambda: None))
+        listener.stop()
 
 
 if __name__ == "__main__":

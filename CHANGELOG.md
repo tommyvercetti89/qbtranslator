@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.2.0] - 2026-12-24
+
+### Added
+
+- New interface for the main window, popup and settings. The source text is always on a
+  neutral background and the translation on a teal one
+- Light and dark theme. The default follows Windows
+- Second language: text that is already in the target language is translated into it
+- Local only: engines that do not run on this computer are blocked, including backups and
+  Ollama cloud models
+- Copied text that looks like a password, card number, IBAN, ID number or key is hidden
+  and is not sent until the user confirms. It is not written to the history
+- First start screen for languages, engine, autostart and update check
+- Optional update check, at most once a day. It opens the release page and downloads
+  nothing
+- Settings show which server each engine sends text to
+- Undo for the last settings change
+- A message next to the cursor when no selected text could be read
+
+### Changed
+
+- Start with Windows is off by default for new installations. Existing settings are kept
+- Settings are saved as soon as they are changed
+- The interface language changes without a restart
+- Opening a history record no longer changes the default target language
+- Choosing a shortcut that is not available restores the previous one, and the setting
+  shows it
+- The popup does not close while a translation is still running
+- History and words draw only the visible rows
+- OCR shows a frozen picture of each monitor while an area is selected, so menus and
+  videos can be captured
+
+### Fixed
+
+- Empty areas of the settings page were white when Windows used the light theme
+- Dragging an OCR selection up or to the left missed the edge pixels
+
+### Performance
+
+- Screen capture and image processing for OCR run inside the application. Windows OCR
+  needs one PowerShell process instead of two to six. On a GitHub Windows runner,
+  reading a short line took 0.5 seconds instead of 1.3, and an area without text took
+  0.55 seconds instead of 3.1
+- On the same runner, the application started in 0.43 seconds instead of 0.53 and used
+  44 MB of private memory instead of 51
+
 ## [2.1.0] - 2026-12-24
 
 ### Security

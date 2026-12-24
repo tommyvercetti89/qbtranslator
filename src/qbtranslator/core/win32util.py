@@ -5,7 +5,6 @@ Sağladıkları:
   * Global kısayol (RegisterHotKey + mesaj döngüsü)
   * Pano okuma / yazma (CF_UNICODETEXT)
   * Pano değişim izleyicisi (GetClipboardSequenceNumber)
-  * İmleç konumu
   * Ctrl+C simülasyonu (seçili metni kopyalamak için)
   * Seçim yakalama yardımcısı
 """
@@ -22,7 +21,6 @@ from qbtranslator.i18n import t
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 
 # --------------------------------------------------------------------------
 # Sabitler
@@ -109,19 +107,6 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
 
 
-class POINT(ctypes.Structure):
-    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
-
-
-class RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", wintypes.LONG),
-        ("top", wintypes.LONG),
-        ("right", wintypes.LONG),
-        ("bottom", wintypes.LONG),
-    ]
-
-
 # --------------------------------------------------------------------------
 # API imzaları
 # --------------------------------------------------------------------------
@@ -170,27 +155,12 @@ user32.RegisterHotKey.restype = wintypes.BOOL
 user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.UnregisterHotKey.restype = wintypes.BOOL
 
-user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-user32.GetAncestor.restype = wintypes.HWND
-user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-user32.GetWindowRect.restype = wintypes.BOOL
-user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
-user32.SetWindowRgn.restype = ctypes.c_int
 user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.FindWindowW.restype = wintypes.HWND
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.ShowWindow.restype = wintypes.BOOL
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.SetForegroundWindow.restype = wintypes.BOOL
-user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-user32.GetSystemMetrics.restype = ctypes.c_int
-
-gdi32.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-gdi32.CreateRectRgn.restype = wintypes.HANDLE
-gdi32.CombineRgn.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE, ctypes.c_int]
-gdi32.CombineRgn.restype = ctypes.c_int
-gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
-gdi32.DeleteObject.restype = wintypes.BOOL
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
@@ -202,35 +172,6 @@ user32.GetWindowTextW.restype = ctypes.c_int
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostMessageW.restype = wintypes.BOOL
 
-RGN_DIFF = 4
-GA_ROOT = 2
-
-
-# --------------------------------------------------------------------------
-# İmleç
-# --------------------------------------------------------------------------
-def get_cursor_pos() -> tuple[int, int]:
-    pt = POINT()
-    if not user32.GetCursorPos(ctypes.byref(pt)):
-        return (0, 0)
-    return (int(pt.x), int(pt.y))
-
-
-def get_virtual_screen() -> tuple[int, int, int, int]:
-    """Tüm monitörleri kapsayan sanal ekran: (x, y, genişlik, yükseklik)."""
-    SM_XVIRTUALSCREEN = 76
-    SM_YVIRTUALSCREEN = 77
-    SM_CXVIRTUALSCREEN = 78
-    SM_CYVIRTUALSCREEN = 79
-    x = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
-    y = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
-    width = int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
-    height = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
-    if width <= 0 or height <= 0:
-        width = int(user32.GetSystemMetrics(0))
-        height = int(user32.GetSystemMetrics(1))
-        x, y = 0, 0
-    return x, y, width, height
 
 
 # --------------------------------------------------------------------------
@@ -395,11 +336,6 @@ def _send_ctrl(vk: int, flags: int = 0) -> bool:
 
 def _is_pressed(vk: int) -> bool:
     return bool(user32.GetAsyncKeyState(vk) & 0x8000)
-
-
-def get_modifier_flags() -> tuple[bool, bool, bool]:
-    """Anlık Ctrl / Alt / Shift durumu: (ctrl, alt, shift)."""
-    return (_is_pressed(VK_CONTROL), _is_pressed(VK_MENU), _is_pressed(VK_SHIFT))
 
 
 def wait_modifiers_released(timeout: float = 2.0) -> bool:
@@ -670,57 +606,6 @@ class ClipboardWatcher(threading.Thread):
 # --------------------------------------------------------------------------
 # Pencere / bölge yardımcıları (OCR katmanı ve tek örnek kontrolü için)
 # --------------------------------------------------------------------------
-def get_toplevel_hwnd(widget) -> int:
-    """Tk widget'ının gerçek üst düzey pencere tutamacını (HWND) döndürür."""
-    try:
-        hwnd = int(widget.winfo_id())
-    except Exception:
-        return 0
-    root = user32.GetAncestor(hwnd, GA_ROOT)
-    return int(root or hwnd)
-
-
-def set_window_region_hole(hwnd: int, hole: tuple[int, int, int, int] | None) -> bool:
-    """
-    Pencereye dikdörtgen bir 'delik' açar (dışarısı görünür kalır).
-    OCR seçim katmanında dış alanı karartıp seçimi berrak göstermek için kullanılır.
-    """
-    if not hwnd:
-        return False
-    rect = RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        return False
-    width = int(rect.right - rect.left)
-    height = int(rect.bottom - rect.top)
-    if width <= 0 or height <= 0:
-        return False
-
-    full = gdi32.CreateRectRgn(0, 0, width, height)
-    if not full:
-        return False
-
-    if hole is not None:
-        x, y, w, h = (int(value) for value in hole)
-        x = max(0, min(width, x))
-        y = max(0, min(height, y))
-        w = max(0, min(width - x, w))
-        h = max(0, min(height - y, h))
-        if w > 0 and h > 0:
-            hole_region = gdi32.CreateRectRgn(x, y, x + w, y + h)
-            if hole_region:
-                gdi32.CombineRgn(full, full, hole_region, RGN_DIFF)
-                gdi32.DeleteObject(hole_region)
-
-    if not user32.SetWindowRgn(hwnd, full, True):
-        gdi32.DeleteObject(full)
-        return False
-    return True
-
-
-def reset_window_region(hwnd: int) -> bool:
-    return set_window_region_hole(hwnd, None)
-
-
 def find_window_by_title(title: str, class_prefix: str = "") -> int:
     """
     Gizli/ikonik pencereler dahil başlıkla üst düzey pencere arar.

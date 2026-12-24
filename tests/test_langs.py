@@ -4,14 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from qbtranslator.core.langs import (
-    filter_target_languages,
-    fold_text,
-    label_to_code,
-    language_label,
-    source_labels,
-    target_labels,
-)
+from qbtranslator.core.langs import filter_target_languages, fold_text, language_name
 
 
 class LangTests(unittest.TestCase):
@@ -28,22 +21,14 @@ class LangTests(unittest.TestCase):
         codes = {code for _label, code in filter_target_languages("english")}
         self.assertIn("en", codes)
 
-    def test_label_to_code(self) -> None:
-        self.assertEqual(label_to_code("Türkçe (tr)"), "tr")
-        self.assertEqual(label_to_code("Otomatik algıla"), "auto")
-        self.assertEqual(label_to_code("Turkish (tr)"), "tr")
-        self.assertEqual(label_to_code("Auto-detect"), "auto")
-
-    def test_english_labels(self) -> None:
-        self.assertEqual(language_label("en", "en"), "English (en)")
-        self.assertEqual(language_label("auto", "en"), "Auto-detect")
-        self.assertIn("Turkish (tr)", source_labels("en"))
-        self.assertIn("English (en)", target_labels("en"))
-        self.assertNotIn("Türkçe (tr)", target_labels("en"))
+    def test_language_names(self) -> None:
+        self.assertEqual(language_name("en", "en"), "English")
+        self.assertEqual(language_name("pt-XX", "tr"), "Portekizce")
+        self.assertEqual(language_name("xx", "tr"), "xx")
 
     def test_filter_returns_requested_ui_language(self) -> None:
         results = filter_target_languages("turkce", "en")
-        self.assertIn(("Turkish (tr)", "tr"), results)
+        self.assertIn(("Turkish", "tr"), results)
 
 
 if __name__ == "__main__":

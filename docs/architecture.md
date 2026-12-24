@@ -7,14 +7,23 @@ application.py
     Creates QApplication, single instance guard, CLI flags and the main window.
 
 ui/
-    main_window.py    Main window, navigation, translation workflow, tray/hotkey wiring.
-    popup.py          Frameless translation popup near the cursor.
-    hotkey_dialog.py  Shortcut capture dialog.
-    language_picker.py Searchable, accent-insensitive target language picker.
-    region_selector.py Full-screen OCR region overlay.
-    detail_dialog.py  History detail dialog.
-    study_dialog.py   Saved word card mode.
-    theme.py          Colors and Qt stylesheet.
+    main_window.py          Window, navigation, records, tray and shutdown.
+    popup_controller.py     Selection, clipboard and OCR flows that end in the popup.
+    settings_controller.py  Validates, saves and applies settings; hotkeys, undo, reset.
+    popup.py                Frameless translation popup near the cursor.
+    pages/translate_page.py Source and translation panes, recent translations.
+    pages/records_page.py   History and words.
+    pages/settings_page.py  Settings sections; every change is emitted immediately.
+    record_list.py          Virtualized two-column list used by history and words.
+    first_run.py            First start screen.
+    language_picker.py      Searchable language list and the button that opens it.
+    region_selector.py      Per-monitor OCR selection overlay.
+    screen_capture.py       Scaling and inversion of the selected image for OCR.
+    hotkey_dialog.py        Shortcut capture dialog.
+    study_dialog.py         Saved word card mode.
+    tasks.py                Background tasks and the signals they return through.
+    widgets.py              Shared small widgets and line icons.
+    theme.py                Light and dark palettes and the Qt stylesheet.
 
 core/
     translator.py    Translation engines, fallback chain and response validation.
@@ -26,7 +35,10 @@ core/
     autostart.py     HKCU Run entry synchronization.
     tray.py          Native Win32 tray icon.
     tts.py           Windows SAPI speech through PowerShell.
-    ocr.py           Screen capture, Windows OCR and Tesseract fallback.
+    ocr.py           Windows OCR and Tesseract fallback for image files.
+    sensitive.py     Detects passwords, cards, IDs and keys in copied text.
+    updates.py       Reads the latest version number from GitHub.
+    appinfo.py       Name, version and project addresses.
     powershell.py    Windows PowerShell launch with an absolute system path.
     secretbox.py     API key encryption with Windows DPAPI.
     textutil.py      Safe handling of external text for Qt, JSON and CSV.
@@ -40,7 +52,8 @@ i18n.py
 - Qt runs the UI on the main thread.
 - Translation work runs in `QThreadPool` through `TranslateTask`.
 - Selection capture runs in `QThreadPool` through `CaptureTask`.
-- OCR capture and recognition run in `QThreadPool` through `OCRTask`.
+- OCR image processing and recognition run in `QThreadPool` through `OCRTask`.
+- The update check runs in `QThreadPool` through `UpdateTask`.
 - Clipboard monitoring runs in a daemon thread and emits a Qt signal.
 - TTS runs in a daemon thread and uses a Windows Job Object to clean up child
   processes when the application exits.
@@ -59,22 +72,47 @@ i18n.py
    the popup.
 
 Text entered in the main window follows the same translation task path but writes
-to the main output panel instead of the popup.
+to the translation pane instead of the popup.
+
+When the source language is detected automatically and the text is already in the
+target language, `translate()` sends it to the second language instead. A target
+chosen by hand for the current text is always used as chosen.
 
 ## OCR flow
 
-1. The OCR hotkey triggers the full-screen Qt region selector.
-2. The overlay reports a physical screen rectangle, independent of Qt scaling.
-3. An `OCRTask` captures and recognizes the region in `QThreadPool`.
-4. The recognized text is translated through the normal popup path.
+1. The OCR hotkey closes the popup and takes a picture of every monitor.
+2. Each monitor shows its own picture in its own overlay window. The selection is cut
+   from that picture in physical pixels, so mixed scaling needs no conversion.
+3. `screen_capture.py` writes the selection, an enlarged version and an inverted
+   version to a temporary folder. Dark pictures try the inverted version first.
+4. One PowerShell process passes the files to Windows OCR in order and stops at the
+   first one that contains text. Tesseract is tried only if that fails.
+5. The recognized text is translated in the popup that showed the progress.
 
 ## Clipboard flow
 
 1. `ClipboardWatcher` polls the Windows clipboard sequence number.
 2. Short text, URLs, the application's own writes and content marked as private by
    password managers are filtered.
-3. Accepted text is passed to the Qt main thread through a signal and translated
-   in the popup.
+3. Accepted text is passed to the Qt main thread through a signal.
+4. If the text looks like a password, card number, IBAN, ID number or key and could
+   leave the computer, the popup asks first and hides the text. Such a translation is
+   not written to the history.
+5. Other text is translated in the popup.
+
+## Settings flow
+
+`SettingsPage` has no save button. It emits each change to `SettingsController`, which
+validates it, writes `config.json`, registers hotkeys and the autostart entry, and
+restores the old value if any step fails. The page then reads all controls from the
+stored settings again. The last change is kept in memory for undo.
+
+## Update check
+
+`updates.py` requests the latest release of this repository from the GitHub API at most
+once a day, and only after the user agreed or pressed "Check now". It reads the version
+number and ignores every address in the response. The application opens the release page
+in the browser and never downloads a package itself.
 
 ## Data
 
@@ -89,7 +127,7 @@ instead of breaking startup.
 `core.langs` provides language names and labels for both Turkish and English.
 UI strings live in `locales/tr.json` and `locales/en.json`. The interface language
 is resolved from the `ui_language` setting or the Windows UI language. A language
-change is applied on the next application start.
+change rebuilds the interface without a restart.
 
 ## Packaging
 

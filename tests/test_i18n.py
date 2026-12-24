@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -21,16 +22,30 @@ class I18nTests(unittest.TestCase):
         self.assertEqual(set(self._catalog("tr")), set(self._catalog("en")))
 
     def test_turkish_and_english_lookup(self) -> None:
-        self.assertEqual(I18n("tr").t("app.subtitle"), "masaüstü çevirmen")
-        self.assertEqual(I18n("en").t("app.subtitle"), "desktop translator")
+        self.assertEqual(I18n("tr").t("nav.history"), "Geçmiş")
+        self.assertEqual(I18n("en").t("nav.history"), "History")
 
     def test_format_parameters(self) -> None:
         english = I18n("en")
         self.assertEqual(english.t("translate.char_count", count=5), "5 characters")
         self.assertEqual(
-            english.t("status.engine_chip", engine="MyMemory"),
-            "Engine: MyMemory",
+            english.t("settings.engine_host", host="example.com"),
+            "Text is sent to example.com.",
         )
+
+    def test_placeholders_match(self) -> None:
+        english = self._catalog("en")
+        for key, value in self._catalog("tr").items():
+            self.assertEqual(
+                set(re.findall(r"{(\w+)}", value)), set(re.findall(r"{(\w+)}", english[key])), key
+            )
+
+    def test_every_key_in_code_exists(self) -> None:
+        catalog = self._catalog("en")
+        source = "\n".join(p.read_text(encoding="utf-8") for p in LOCALES.parent.rglob("*.py"))
+        used = set(re.findall(r'\bt\(\s*"([a-z_.0-9]+)"', source))
+        self.assertGreater(len(used), 100)
+        self.assertEqual(used - set(catalog), set())
 
     def test_resolve_explicit_language(self) -> None:
         self.assertEqual(resolve_language("en"), "en")

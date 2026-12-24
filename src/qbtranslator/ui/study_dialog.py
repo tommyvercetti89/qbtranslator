@@ -1,4 +1,4 @@
-"""Saved word card study dialog."""
+"""Kayıtlı kelimelerle kart çalışması."""
 
 from __future__ import annotations
 
@@ -6,12 +6,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
-from qbtranslator.i18n import t
+from qbtranslator.core.langs import language_name
+from qbtranslator.i18n import get_language, t
+from qbtranslator.ui.widgets import plain_label
 
 
 class StudyDialog(QDialog):
@@ -22,58 +24,55 @@ class StudyDialog(QDialog):
         self.index = 0
         self.revealed = False
         self.setWindowTitle(t("words.study_title"))
-        self.setModal(True)
-        self.resize(560, 380)
+        # Yalnızca ana pencereyi kilitler; bu sırada açılan çeviri balonu kullanılabilir kalır.
+        self.setWindowModality(Qt.WindowModal)
+        self.resize(580, 420)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 18)
-        layout.setSpacing(8)
-
-        self.counter = QLabel("")
-        self.counter.setObjectName("Muted")
-        self.counter.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.counter)
-
-        self.word = QLabel("")
-        self.word.setObjectName("PageTitle")
-        self.word.setTextFormat(Qt.PlainText)
-        self.word.setAlignment(Qt.AlignCenter)
-        self.word.setWordWrap(True)
-        layout.addWidget(self.word, 1)
-
-        self.translation = QLabel("")
-        self.translation.setObjectName("SectionTitle")
-        self.translation.setTextFormat(Qt.PlainText)
-        self.translation.setAlignment(Qt.AlignCenter)
-        self.translation.setWordWrap(True)
-        layout.addWidget(self.translation, 1)
-
-        self.hint = QLabel(t("words.study_hint"))
-        self.hint.setObjectName("Tiny")
-        self.hint.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.hint)
+        layout.setContentsMargins(0, 0, 0, 16)
+        layout.setSpacing(0)
+        self.counter = plain_label(name="Soft")
+        self.word = plain_label(name="Title", wrap=True)
+        self.translation = plain_label(name="PopupResult", wrap=True)
+        for pane_name, labels in (
+            ("SourcePane", (self.counter, self.word)),
+            ("TargetPane", (self.translation,)),
+        ):
+            pane = QWidget()
+            pane.setObjectName(pane_name)
+            pane.setAttribute(Qt.WA_StyledBackground, True)
+            box = QVBoxLayout(pane)
+            box.setContentsMargins(28, 16, 28, 20)
+            for label in labels:
+                box.addWidget(label, 0 if label is self.counter else 1)
+            layout.addWidget(pane, 1)
+        hint = plain_label(t("words.study_hint"), "Soft")
+        hint.setContentsMargins(28, 12, 28, 10)
+        layout.addWidget(hint)
 
         buttons = QHBoxLayout()
-        previous = QPushButton(t("words.study_previous"))
-        previous.clicked.connect(self._previous)
-        buttons.addWidget(previous)
-        self.reveal_button = QPushButton(t("words.study_reveal"))
-        self.reveal_button.clicked.connect(self._reveal)
-        buttons.addWidget(self.reveal_button)
-        next_button = QPushButton(t("words.study_next"))
-        next_button.clicked.connect(self._next)
-        buttons.addWidget(next_button)
-        speak = QPushButton(t("words.study_speak"))
-        speak.clicked.connect(self._speak)
-        buttons.addWidget(speak)
-        close = QPushButton(t("words.study_close"))
-        close.clicked.connect(self.accept)
-        buttons.addWidget(close)
+        buttons.setContentsMargins(28, 0, 28, 0)
+        buttons.setSpacing(8)
+        all_buttons = []
+        for key, callback, style in (
+            ("words.study_reveal", self._reveal, "Primary"),
+            ("words.study_previous", self._previous, ""),
+            ("words.study_next", self._next, ""),
+            ("common.read", self._speak, ""),
+            ("common.close", self.accept, "Flat"),
+        ):
+            button = QPushButton(t(key))
+            button.setObjectName(style)
+            button.clicked.connect(callback)
+            buttons.addWidget(button)
+            all_buttons.append(button)
+        buttons.addStretch(1)
+        self.reveal_button = all_buttons[0]
         layout.addLayout(buttons)
 
         # Odak düğmede olursa Boşluk ve ok tuşlarını düğme yutar; kart
         # kısayolları ancak odak iletişim kutusundayken çalışır.
-        for button in (previous, self.reveal_button, next_button, speak, close):
+        for button in all_buttons:
             button.setFocusPolicy(Qt.NoFocus)
             button.setAutoDefault(False)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -98,13 +97,13 @@ class StudyDialog(QDialog):
                 "words.study_counter",
                 index=self.index + 1,
                 count=len(self.words),
-                source=record.get("source_lang", ""),
-                target=record.get("target_lang", ""),
+                source=language_name(record.get("source_lang", ""), get_language()),
+                target=language_name(record.get("target_lang", ""), get_language()),
             )
         )
         self.word.setText(record.get("word", ""))
         self.translation.setText(
-            record.get("translation", "") if self.revealed else "• • • • • •"
+            record.get("translation", "") if self.revealed else "\u2022 \u2022 \u2022 \u2022"
         )
 
     def _reveal(self) -> None:
