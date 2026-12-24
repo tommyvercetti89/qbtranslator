@@ -1,6 +1,6 @@
 # QBTranslator
 
-**Version 2.0.0. A fast, local-first Windows desktop translator built with PySide6.**
+**Version 2.1.0. A fast, local-first Windows desktop translator built with PySide6.**
 
 QBTranslator translates text selected in any application with a global shortcut and
 shows the result beside the cursor. It can also read a screen region with OCR and
@@ -182,13 +182,13 @@ tests/                 Automated tests
 ## Performance and footprint
 
 The release build is deliberately restricted to the Qt modules used by the
-application. Typical measurements for version 2.0.0:
+application. Typical measurements for version 2.1.0:
 
 | Artifact | Size |
 |---|---:|
-| Onedir directory | about 59.6 MB |
-| Onedir ZIP | about 24.3 MB |
-| Portable single file | about 24.3 MB |
+| Onedir directory | about 60.6 MB |
+| Onedir ZIP | about 24.5 MB |
+| Portable single file | about 24.5 MB |
 
 The onedir package is recommended: it starts faster and uses less temporary disk
 I/O than the single-file build. The single-file build extracts its runtime to a
@@ -197,11 +197,16 @@ temporary directory on launch, so its first start is slightly slower.
 ## Privacy and security
 
 - No telemetry, analytics or background uploads are included.
-- Translated text is sent only to the engine selected in Settings.
+- Translated text is sent only to the engine selected in Settings. If backup
+  engines are enabled, it is also sent to MyMemory, Lingva, LibreTranslate and
+  Google in turn after an error. Keep them off when you use a local LLM for privacy.
+- Clipboard monitoring skips content that password managers mark as private.
 - History, saved words, window state and settings remain under
   `%LOCALAPPDATA%\QBTranslator\data`, unless `QB_DATA_DIR` overrides the location.
-- API keys are stored in the local `config.json` only. Protect your Windows account
-  and data directory if you use private endpoints.
+- API keys are encrypted with Windows DPAPI in the local `config.json`. They can
+  only be read by the same Windows account on the same computer.
+- API keys are never sent over plain HTTP to internet hosts and are never forwarded
+  to another server through a redirect.
 - The application does not bundle Google, MyMemory, LibreTranslate, Lingva or LLM
   services. Their terms and privacy policies apply when you use them.
 - Release binaries are unsigned. Verify the SHA-256 hashes published with each

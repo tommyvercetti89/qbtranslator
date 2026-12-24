@@ -4,6 +4,65 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.1.0] - 2026-12-24
+
+### Security
+
+- Copied, translated and saved text is always shown as plain text. HTML such as
+  `<img src="file://server/share/x.png">` in copied text could open an SMB
+  connection and leak the user's NTLM hash
+- PowerShell and Tesseract are started with an absolute path. A planted
+  `powershell.exe` or `tesseract.exe` in the working directory was executed
+- API keys are no longer forwarded when an endpoint redirects to another server and
+  are not sent over plain HTTP to internet hosts
+- API keys are encrypted with Windows DPAPI. Existing plain text keys are migrated on
+  the first start and removed from the backup file
+- Clipboard monitoring skips content marked as private by password managers, and
+  restoring the clipboard keeps that mark
+- Deleted history and words no longer remain in the `.bak` file
+- CSV export neutralizes cells that a spreadsheet would run as a formula
+- Endpoints accept only `http` and `https`, and response size is limited
+- CI workflows run with read-only repository permissions
+
+### Changed
+
+- Shortcuts with only Shift are limited to F1-F12, and Ctrl+C and Ctrl+Insert are
+  rejected. They blocked normal typing or copying
+- Swapping languages in the popup no longer changes the default target language
+- Text longer than 30,000 characters is rejected with a clear message
+- The uninstaller closes the running application and removes the autostart entry
+
+### Fixed
+
+- The process stayed in the background for up to 60 seconds when the application
+  was closed during a slow request
+- Long translations were cut off in the popup; they can now be scrolled
+- `--quit` could close another window with the same title, such as an Explorer
+  window showing a folder named QBTranslator
+- The translation shortcut interrupted the running program in terminal windows when
+  nothing was selected
+- Window position on a monitor to the left or above was not restored
+- Closing the OCR overlay with Alt+F4 disabled OCR until restart
+- Space and arrow keys did not work in card study mode
+- LLM prompts contained Turkish language names, and reasoning blocks of local models
+  appeared in the translation
+- A backup engine result stayed in the cache after the primary engine recovered
+- A half-copied emoji prevented the history from being saved
+- A temporarily locked data file was treated as corrupt
+- Language names typed into the target box were ignored without notice
+- Other general settings were saved but not applied when a shortcut was taken
+- Lowering the history limit did not remove old records
+- Autostart pointed to a missing file for pip installations
+- Paragraph breaks could be lost between chunks of long texts
+- Wide OCR selections were distorted before recognition
+
+### Performance
+
+- The full history list is rebuilt only when it is visible
+- Parallel Google requests no longer wait for each other, and the certificate store
+  is loaded once
+- A failed OCR attempt starts two fewer PowerShell processes
+
 ## [2.0.0] - 2026-11-18
 
 This release replaces the archived Tkinter application with the complete PySide6

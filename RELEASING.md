@@ -72,6 +72,10 @@ The script performs these steps:
 7. Builds the installer when Inno Setup 6 is present.
 8. Writes `release/SHA256SUMS.txt`.
 
+GitHub Actions then runs `build_tools\verify_installer.ps1`, which installs the setup
+package silently, starts it, uninstalls it and checks that no file, process or
+autostart entry is left. Run it locally only in a disposable user profile.
+
 ## 4. Validate the artifacts
 
 - Confirm that the onedir and portable selftests print `assets=OK`.

@@ -14,13 +14,15 @@ erdiğinde işletim sistemi tüm alt süreçleri otomatik öldürür.
 from __future__ import annotations
 
 import ctypes
-import os
 import subprocess
 import threading
 from ctypes import wintypes
 
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+from qbtranslator.core import powershell
+
 MAX_SPEAK_CHARS = 3000
+# 3000 karakter en yavaş ses hızında 10 dakikayı aşabilir.
+SPEAK_TIMEOUT = 1800
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -154,8 +156,7 @@ class SpeechEngine:
             "$t = $env:MTT_TTS_TEXT; "
             "if ($t -and $t.Trim().Length -gt 0) { $s.Speak($t) }"
         )
-        env = os.environ.copy()
-        env["MTT_TTS_TEXT"] = text
+        env = powershell.environment({"MTT_TTS_TEXT": text})
 
         token = object()
         with self._start_lock:
@@ -168,19 +169,11 @@ class SpeechEngine:
 
             try:
                 proc = subprocess.Popen(
-                    [
-                        "powershell",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-Command",
-                        script,
-                    ],
+                    powershell.command(script),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     env=env,
-                    creationflags=CREATE_NO_WINDOW,
+                    creationflags=powershell.CREATE_NO_WINDOW,
                 )
             except OSError:
                 with self._lock:
@@ -200,7 +193,7 @@ class SpeechEngine:
                 self._proc = proc
 
         try:
-            proc.wait(timeout=180)
+            proc.wait(timeout=SPEAK_TIMEOUT)
         except subprocess.TimeoutExpired:
             self._kill(proc)
         finally:

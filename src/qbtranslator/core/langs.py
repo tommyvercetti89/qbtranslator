@@ -4,6 +4,7 @@ langs.py - Dil listesi ve dil kodu yardımcıları.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 # (Türkçe ad, kod) - kodlar Google Translate ile uyumludur.
@@ -89,6 +90,19 @@ LANGUAGES: list[tuple[str, str]] = [
 ]
 
 _LANG_NAME = {code: name for name, code in LANGUAGES}
+
+# Motorların döndürdüğü eski veya alternatif kodlar -> listedeki kod
+_CODE_ALIASES = {
+    "iw": "he",
+    "in": "id",
+    "ji": "yi",
+    "fil": "tl",
+    "nb": "no",
+    "zh": "zh-CN",
+    "zt": "zh-TW",
+    "zh-hant": "zh-TW",
+}
+_CODE_PATTERN = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 _RTL_LANGS = {"ar", "fa", "he", "ur", "yi", "ps", "sd", "ug", "ckb"}
 
 # İngilizce adlar: arayüz dili İngilizce olduğunda ve aramada alias olarak kullanılır.
@@ -205,6 +219,18 @@ def fold_text(text: str) -> str:
     return _fold(text)
 
 
+def normalize_code(code: str) -> str:
+    """Motorun algıladığı dil kodunu (iw, en-GB...) uygulamanın listesine eşler."""
+    code = (code or "").strip()
+    if not code or code in _LANG_NAME:
+        return code
+    if code.lower() in _CODE_ALIASES:
+        return _CODE_ALIASES[code.lower()]
+    base = code.split("-")[0].lower()
+    base = _CODE_ALIASES.get(base, base)
+    return base if base in _LANG_NAME else code
+
+
 def language_search_key(name: str, code: str) -> str:
     english = ENGLISH_NAMES.get(code, "")
     return _fold(f"{name} {english} {name.replace(' ', '')} {code}")
@@ -288,9 +314,15 @@ def label_to_code(label: str, default: str = "auto") -> str:
     # "(xx)" kalıbını dene
     if label.endswith(")") and "(" in label:
         code = label[label.rfind("(") + 1 : -1].strip()
-        if code:
+        if _CODE_PATTERN.fullmatch(code):
             return code
-    return default
+    # Elle yazılan ad veya kod: "german", "almanca", "DE"
+    typed = _fold(label)
+    for name, code in LANGUAGES:
+        if typed in (_fold(name), _fold(ENGLISH_NAMES.get(code, "")), code.lower()):
+            return code
+    matches = filter_target_languages(label)
+    return matches[0][1] if len(matches) == 1 else default
 
 
 def is_rtl(code: str) -> bool:

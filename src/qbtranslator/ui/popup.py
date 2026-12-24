@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFontMetrics, QGuiApplication
+from PySide6.QtGui import QColor, QCursor, QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -27,6 +27,10 @@ from qbtranslator.ui.theme import (
     RED,
     TEXT,
 )
+
+RESULT_WIDTH = 480
+RESULT_MIN_HEIGHT = 44
+RESULT_MAX_HEIGHT = 290
 
 
 class _EscapeBridge(QObject):
@@ -72,7 +76,7 @@ class TranslationPopup(QWidget):
 
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
-        self._hide_timer.timeout.connect(self.close)
+        self._hide_timer.timeout.connect(self._on_autohide)
 
         self._escape_bridge = _EscapeBridge(self)
         self._escape_bridge.triggered.connect(self.close)
@@ -117,6 +121,10 @@ class TranslationPopup(QWidget):
 
         self.source_label = QLabel(self._trim_source(self.source_text), self.panel)
         self.source_label.setObjectName("PopupSource")
+        # Varsayılan biçim HTML'i yorumlar: kopyalanan metindeki
+        # <img src="file://sunucu/..."> Windows'ta SMB bağlantısı açıp NTLM
+        # özetini sızdırabilir. Dış kaynaklı metin her zaman düz gösterilir.
+        self.source_label.setTextFormat(Qt.PlainText)
         self.source_label.setWordWrap(True)
         self.source_label.setMaximumWidth(480)
         self.source_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -127,16 +135,27 @@ class TranslationPopup(QWidget):
         separator.setFixedHeight(1)
         layout.addWidget(separator)
 
-        self.result_label = QLabel("…", self.panel)
+        self.result_label = QLabel("…")
         self.result_label.setObjectName("PopupResult")
+        self.result_label.setTextFormat(Qt.PlainText)
         self.result_label.setWordWrap(True)
-        self.result_label.setFixedWidth(480)
+        self.result_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.result_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.result_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
-        layout.addWidget(self.result_label)
+        # Uzun çeviriler kesilmesin; sığmayan metin kaydırılır.
+        self.result_scroll = QScrollArea(self.panel)
+        self.result_scroll.setObjectName("PopupScroll")
+        self.result_scroll.setFrameShape(QFrame.NoFrame)
+        self.result_scroll.setWidgetResizable(True)
+        self.result_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.result_scroll.setFixedWidth(RESULT_WIDTH)
+        self.result_scroll.setWidget(self.result_label)
+        self.result_scroll.viewport().setAutoFillBackground(False)
+        self.result_label.setAutoFillBackground(False)
+        layout.addWidget(self.result_scroll)
 
         self.status_label = QLabel("", self.panel)
         self.status_label.setObjectName("PopupStatus")
+        self.status_label.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status_label)
 
         target_row = QHBoxLayout()
@@ -299,7 +318,9 @@ class TranslationPopup(QWidget):
 
     def _on_target_changed(self, *_args) -> None:
         code = label_to_code(self.target_combo.currentText(), self.target_code)
-        if not code or code == self.target_code:
+        if not code or code in (self.target_code, "auto"):
+            # Tanınmayan metin kutuda kalmasın; geçerli hedef dil yeniden yazılır.
+            self.set_target_display(self.target_code)
             return
         self.target_code = code
         self.app.on_popup_target_changed(self, code)
@@ -354,13 +375,13 @@ class TranslationPopup(QWidget):
         return text
 
     def _adjust_size(self) -> None:
-        text = self.result_label.text() or " "
-        metrics = QFontMetrics(self.result_label.font())
-        rect = metrics.boundingRect(
-            QRect(0, 0, 480, 10000), Qt.TextWordWrap, text
+        # Stil sayfasındaki yazı boyutu ölçümden önce uygulanmış olmalı.
+        self.result_label.ensurePolished()
+        needed = self.result_label.heightForWidth(RESULT_WIDTH) + 4
+        self.result_scroll.setFixedHeight(
+            max(RESULT_MIN_HEIGHT, min(RESULT_MAX_HEIGHT, needed))
         )
-        height = max(44, min(290, rect.height() + 10))
-        self.result_label.setFixedHeight(height)
+        self.result_scroll.verticalScrollBar().setValue(0)
         self.adjustSize()
 
     def _show_near_cursor(self) -> None:
@@ -392,6 +413,13 @@ class TranslationPopup(QWidget):
             seconds = 0
         if seconds > 0:
             self._hide_timer.start(seconds * 1000)
+
+    def _on_autohide(self) -> None:
+        if self.geometry().contains(QCursor.pos()):
+            # Sonuç, fare zaten balonun üstündeyken geldiyse okurken kapanmasın.
+            self._restart_autohide()
+            return
+        self.close()
 
     def enterEvent(self, event) -> None:
         self._hide_timer.stop()

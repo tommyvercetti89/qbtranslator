@@ -16,8 +16,11 @@ import time
 import uuid
 from pathlib import Path
 
+from qbtranslator.core import secretbox
 from qbtranslator.core.langs import fold_text
 from qbtranslator.core.paths import DATA_DIR
+from qbtranslator.core.textutil import clean_text
+from qbtranslator.core.translator import ENGINE_LABELS
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,11 @@ DEFAULT_CONFIG = {
     "window_geometry": "",
 }
 
+# Diskte DPAPI ile şifreli tutulan ayarlar
+SECRET_KEYS = ("libretranslate_api_key", "llm_api_key")
+READ_ATTEMPTS = 5
+READ_RETRY_DELAY = 0.1
+
 
 def _validate_config_value(key: str, value, default):
     """Bozuk/elle düzenlenmiş config değerlerinin açılışı bozmasını engeller."""
@@ -65,7 +73,10 @@ def _validate_config_value(key: str, value, default):
                 return max(1, min(5000, value))
             return value
     elif isinstance(default, str):
-        if isinstance(value, str):
+        if isinstance(value, str) and not (
+            (key == "engine" and value not in ENGINE_LABELS)
+            or (key == "target_lang" and value in ("", "auto"))
+        ):
             return value
     logger.warning("config: '%s' değeri geçersiz; varsayılan kullanılıyor.", key)
     return default
@@ -113,8 +124,10 @@ class Store:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self.last_error = ""
+        self._unreadable: set[str] = set()
         raw_config = self._load_json("config.json", {})
         self.config = _validate_config(raw_config if isinstance(raw_config, dict) else {})
+        self._unlock_secrets()
         self.history = _normalize_records(self._load_json("history.json", []), "history")
         self.words = _normalize_records(self._load_json("words.json", []), "words")
 
@@ -125,15 +138,31 @@ class Store:
     def _backup_path(path: Path) -> Path:
         return path.with_name(path.name + ".bak")
 
+    @staticmethod
+    def _read_json(path: Path):
+        """
+        Dosyayı okur. Virüs tarayıcı gibi bir uygulama dosyayı kısa süre
+        kilitlediyse bozuk saymak yerine yeniden dener.
+        """
+        for attempt in range(READ_ATTEMPTS):
+            try:
+                # utf-8-sig: BOM'lu dosyaları da okuyabilir (PowerShell/Notepad kaynaklı).
+                with open(path, "r", encoding="utf-8-sig") as handle:
+                    return json.load(handle)
+            except FileNotFoundError:
+                raise
+            except OSError:
+                if attempt == READ_ATTEMPTS - 1:
+                    raise
+                time.sleep(READ_RETRY_DELAY)
+
     def _load_json(self, name: str, default):
         path = DATA_DIR / name
         backup = self._backup_path(path)
         for candidate in (path, backup):
             try:
-                # utf-8-sig: BOM'lu dosyaları da okuyabilir (PowerShell/Notepad kaynaklı).
-                with open(candidate, "r", encoding="utf-8-sig") as handle:
-                    data = json.load(handle)
-                if candidate == backup:
+                data = self._read_json(candidate)
+                if candidate == backup and name not in self._unreadable:
                     logger.warning("%s bozuk/eksik; yedekten okundu.", name)
                     try:
                         shutil.copy2(backup, path)
@@ -142,7 +171,11 @@ class Store:
                 return data
             except FileNotFoundError:
                 continue
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            except OSError as error:
+                # İçerik sağlam olabilir: yeniden adlandırma, ilk kayıtta kopyasını sakla.
+                logger.warning("%s okunamadı (%s): %s", name, candidate.name, error)
+                self._unreadable.add(name)
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
                 logger.warning("%s okunamadı (%s): %s", name, candidate.name, error)
                 if candidate == path:
                     corrupt = path.with_name(path.name + ".corrupt")
@@ -153,13 +186,27 @@ class Store:
                         pass
         return default
 
-    def _save_json(self, name: str, value) -> bool:
+    @staticmethod
+    def _dump(value, handle) -> None:
+        if isinstance(value, list):
+            # Kayıt başına bir satır: girintili yazıma göre çok daha hızlı, yine okunaklı.
+            rows = ",\n".join(json.dumps(item, ensure_ascii=False) for item in value)
+            handle.write(f"[\n{rows}\n]\n" if rows else "[]\n")
+        else:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+
+    def _save_json(self, name: str, value, forget: bool = False) -> bool:
+        """
+        Değeri atomik olarak yazar.
+
+        forget: silinen veri yedek dosyada da kalmasın (gizlilik).
+        """
         path = DATA_DIR / name
         temp = path.with_name(path.name + ".tmp")
         backup = self._backup_path(path)
         try:
             with open(temp, "w", encoding="utf-8") as handle:
-                json.dump(value, handle, ensure_ascii=False, indent=2)
+                self._dump(value, handle)
                 handle.flush()
                 try:
                     os.fsync(handle.fileno())
@@ -167,13 +214,22 @@ class Store:
                     pass
             if path.exists():
                 try:
-                    shutil.copy2(path, backup)
+                    if name in self._unreadable:
+                        shutil.copy2(path, path.with_name(name + ".unreadable"))
+                        self._unreadable.discard(name)
+                    if not forget:
+                        shutil.copy2(path, backup)
                 except OSError as error:
                     logger.warning("%s yedeği yazılamadı: %s", name, error)
             os.replace(temp, path)
+            if forget:
+                try:
+                    shutil.copyfile(path, backup)
+                except OSError as error:
+                    logger.warning("%s eski yedeği temizlenemedi: %s", name, error)
             self.last_error = ""
             return True
-        except OSError as error:
+        except (OSError, ValueError, TypeError) as error:
             self.last_error = f"{name}: {error}"
             logger.exception("%s yazılamadı", name)
             try:
@@ -185,9 +241,33 @@ class Store:
     # ------------------------------------------------------------------
     # Ayar
     # ------------------------------------------------------------------
-    def save_config(self) -> bool:
+    def _unlock_secrets(self) -> None:
+        """Şifreli anahtarları belleğe açar; eski düz metin anahtarları şifreler."""
+        plain_on_disk = False
+        for key in SECRET_KEYS:
+            value = self.config[key]
+            if not value:
+                continue
+            if not secretbox.is_protected(value):
+                plain_on_disk = True
+                continue
+            try:
+                self.config[key] = secretbox.unprotect(value)
+            except (OSError, UnicodeDecodeError) as error:
+                logger.warning("%s çözülemedi; anahtarı yeniden girin: %s", key, error)
+                self.config[key] = ""
+        if plain_on_disk:
+            self.save_config(forget=True)
+
+    def save_config(self, forget: bool = False) -> bool:
         with self._lock:
-            return self._save_json("config.json", self.config)
+            data = dict(self.config)
+            for key in SECRET_KEYS:
+                try:
+                    data[key] = secretbox.protect(data.get(key) or "")
+                except OSError as error:
+                    logger.warning("%s şifrelenemedi: %s", key, error)
+            return self._save_json("config.json", data, forget)
 
     # ------------------------------------------------------------------
     # Geçmiş
@@ -200,8 +280,8 @@ class Store:
         target_lang: str,
         engine: str,
     ) -> None:
-        source_text = (source_text or "").strip()
-        translation = (translation or "").strip()
+        source_text = clean_text(source_text).strip()
+        translation = clean_text(translation).strip()
         if not source_text or not translation:
             return
         with self._lock:
@@ -222,23 +302,44 @@ class Store:
                 "engine": engine or "",
             }
             self.history.insert(0, record)
-            try:
-                limit = int(self.config.get("history_limit") or 500)
-            except (TypeError, ValueError):
-                limit = 500
-            limit = max(1, min(5000, limit))
-            del self.history[limit:]
+            del self.history[self._history_limit():]
             self._save_json("history.json", self.history)
+
+    def _history_limit(self) -> int:
+        try:
+            limit = int(self.config.get("history_limit") or 500)
+        except (TypeError, ValueError):
+            limit = 500
+        return max(1, min(5000, limit))
+
+    def trim_history(self) -> bool:
+        """Limit düşürüldüğünde fazla kayıtları siler. Silinen varsa True döner."""
+        with self._lock:
+            limit = self._history_limit()
+            if len(self.history) <= limit:
+                return False
+            del self.history[limit:]
+            self._save_json("history.json", self.history, forget=True)
+            return True
+
+    def _forget_leftovers(self, name: str) -> None:
+        """Tümünü temizlemede, kurtarma için saklanan eski kopyaları da siler."""
+        for suffix in (".corrupt", ".unreadable", ".tmp"):
+            try:
+                (DATA_DIR / (name + suffix)).unlink(missing_ok=True)
+            except OSError as error:
+                logger.warning("%s%s silinemedi: %s", name, suffix, error)
 
     def clear_history(self) -> None:
         with self._lock:
             self.history = []
-            self._save_json("history.json", self.history)
+            self._save_json("history.json", self.history, forget=True)
+            self._forget_leftovers("history.json")
 
     def delete_history(self, record_id: str) -> None:
         with self._lock:
             self.history = [item for item in self.history if item.get("id") != record_id]
-            self._save_json("history.json", self.history)
+            self._save_json("history.json", self.history, forget=True)
 
     # ------------------------------------------------------------------
     # Kayıtlı kelimeler
@@ -250,13 +351,14 @@ class Store:
         source_lang: str,
         target_lang: str,
     ) -> dict:
-        word = (word or "").strip()
-        translation = (translation or "").strip()
+        word = clean_text(word).strip()
+        translation = clean_text(translation).strip()
+        folded = (fold_text(word), fold_text(translation))
         with self._lock:
             for existing in self.words:
                 if (
-                    fold_text(existing.get("word", "")) == fold_text(word)
-                    and fold_text(existing.get("translation", "")) == fold_text(translation)
+                    fold_text(existing.get("word", "")) == folded[0]
+                    and fold_text(existing.get("translation", "")) == folded[1]
                 ):
                     return existing
             record = {
@@ -274,9 +376,10 @@ class Store:
     def delete_word(self, word_id: str) -> None:
         with self._lock:
             self.words = [item for item in self.words if item.get("id") != word_id]
-            self._save_json("words.json", self.words)
+            self._save_json("words.json", self.words, forget=True)
 
     def clear_words(self) -> None:
         with self._lock:
             self.words = []
-            self._save_json("words.json", self.words)
+            self._save_json("words.json", self.words, forget=True)
+            self._forget_leftovers("words.json")

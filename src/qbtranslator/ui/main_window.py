@@ -57,6 +57,7 @@ from qbtranslator.core.ocr import (
 )
 from qbtranslator.core.paths import ASSETS_DIR, DATA_DIR
 from qbtranslator.core.storage import DEFAULT_CONFIG, Store
+from qbtranslator.core.textutil import csv_safe, plain_tooltip
 from qbtranslator.core.translator import (
     ENGINE_LABELS,
     ENGINE_OPTIONS,
@@ -231,6 +232,8 @@ class MainWindow(QMainWindow):
         self._ocr_active = False
         self._ocr_selector: RegionSelector | None = None
         self._loading_settings = False
+        self._history_dirty = False
+        self._shutdown_done = False
         self._settings_save_buttons: dict[str, QPushButton] = {}
 
         self.task_signals = TaskSignals(self)
@@ -255,7 +258,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._load_config_to_ui()
-        self._reload_history()
+        self._on_history_changed()
         self._reload_words()
         self._restore_geometry()
         self._apply_settings(initial=True)
@@ -268,6 +271,8 @@ class MainWindow(QMainWindow):
         if not self._dark_title_done:
             self._dark_title_done = True
             self._enable_dark_title_bar()
+        if self._history_dirty and self.stack.currentIndex() == 1:
+            self._reload_history()
 
     def _enable_dark_title_bar(self) -> None:
         try:
@@ -385,6 +390,7 @@ class MainWindow(QMainWindow):
         status_row = QHBoxLayout()
         self.status_label = QLabel("")
         self.status_label.setObjectName("Status")
+        self.status_label.setTextFormat(Qt.PlainText)
         self.status_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         status_row.addWidget(self.status_label, 1)
         self.status_timer = QTimer(self)
@@ -457,6 +463,8 @@ class MainWindow(QMainWindow):
         source_layout.addLayout(top_row)
 
         self.input_text = QTextEdit()
+        # Yapıştırılan HTML'deki görseller yerel/ağ dosyası yüklemesin.
+        self.input_text.setAcceptRichText(False)
         self.input_text.setPlaceholderText(
             t("translate.placeholder", hotkey=self.config.get("hotkey", SHORTCUT))
         )
@@ -506,6 +514,7 @@ class MainWindow(QMainWindow):
         result_layout.addWidget(self.output_text, 1)
         self.manual_status = QLabel("")
         self.manual_status.setObjectName("Status")
+        self.manual_status.setTextFormat(Qt.PlainText)
         self.manual_status.setWordWrap(True)
         result_layout.addWidget(self.manual_status)
         left.addWidget(result_card, 1)
@@ -979,7 +988,9 @@ class MainWindow(QMainWindow):
                 t("page.about"),
             )[index]
         )
-        if index in (0, 1):
+        if index == 0:
+            self._reload_recent()
+        elif index == 1:
             self._reload_history()
         elif index == 2:
             self._reload_words()
@@ -1116,10 +1127,14 @@ class MainWindow(QMainWindow):
         self._update_chips()
 
     def _on_main_target_changed(self, *_args) -> None:
-        code = label_to_code(self.target_combo.currentText(), self.config.get("target_lang", "en"))
-        if code and code != self.config.get("target_lang"):
-            self._set_target_language(code)
-            self._notify(t("status.target_updated"))
+        current = self.config.get("target_lang", "en")
+        code = label_to_code(self.target_combo.currentText(), current)
+        if not code or code in (current, "auto"):
+            # Tanınmayan metin kutuda kalıp başka bir hedef dili gizlemesin.
+            self._set_combo_code(self.target_combo, current, False)
+            return
+        self._set_target_language(code)
+        self._notify(t("status.target_updated"))
 
     def _swap_languages(self) -> None:
         source = label_to_code(self.source_combo.currentText(), "auto")
@@ -1171,6 +1186,10 @@ class MainWindow(QMainWindow):
                 self.settings_ocr_hotkey.setText(values["ocr_hotkey"])
             if "ocr_enabled" in values:
                 self.settings_ocr_enabled.setChecked(bool(values["ocr_enabled"]))
+            if "ocr_language" in values:
+                self._set_combo_code(
+                    self.settings_ocr_language, values["ocr_language"], True
+                )
         finally:
             self._loading_settings = False
 
@@ -1211,18 +1230,21 @@ class MainWindow(QMainWindow):
             return
 
         self._apply_hotkeys(main=True, ocr=False)
-        if not self._hotkey_ok:
+        hotkey_failed = not self._hotkey_ok
+        if hotkey_failed:
             self.config["hotkey"] = old["hotkey"]
             self.store.save_config()
             self._restore_section_ui({"hotkey": old["hotkey"]})
             self._apply_hotkeys(main=True, ocr=False)
-            self._set_section_clean("general")
-            self._notify(t("status.hotkey_failed"), error=True)
-            return
 
+        # Kısayol geri alınsa da bölümdeki diğer ayarlar kaydedildi; uygulanmaları gerekir.
         self._apply_clipboard_monitor()
         autostart_ok = self._apply_autostart()
         self._update_chips()
+        if hotkey_failed:
+            self._set_section_clean("general")
+            self._notify(t("status.hotkey_failed"), error=True)
+            return
         self._mark_section_saved("general")
         if not autostart_ok:
             return
@@ -1354,6 +1376,8 @@ class MainWindow(QMainWindow):
             self._notify(t("status.settings_save_failed"), error=True)
             return
 
+        if self.store.trim_history():
+            self._reload_history()
         tray_ok = self._apply_tray()
         self._update_status_chips()
         self._mark_section_saved("window")
@@ -1441,7 +1465,7 @@ class MainWindow(QMainWindow):
     def _on_clipboard_text(self, text: str) -> None:
         if not self.config.get("clipboard_monitor"):
             return
-        if time.time() < self._suppress_clipboard_until:
+        if self._capturing or time.time() < self._suppress_clipboard_until:
             return
         text = (text or "").strip()
         if len(text) < 2 or len(text) > 5000:
@@ -1482,7 +1506,8 @@ class MainWindow(QMainWindow):
 
     def _restore_geometry(self) -> None:
         value = self.config.get("window_geometry", "")
-        match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", value or "")
+        # Eski sürüm negatif konumu "+-40" olarak yazıyordu; o biçim de okunur.
+        match = re.fullmatch(r"(\d+)x(\d+)\+?([+-]\d+)\+?([+-]\d+)", value or "")
         if not match:
             return
         width, height = int(match.group(1)), int(match.group(2))
@@ -1498,9 +1523,11 @@ class MainWindow(QMainWindow):
         self.setGeometry(rect)
 
     def _save_geometry(self) -> None:
-        geometry = self.geometry()
+        geometry = self.normalGeometry()
+        if not geometry.isValid():
+            geometry = self.geometry()
         self.config["window_geometry"] = (
-            f"{geometry.width()}x{geometry.height()}+{geometry.x()}+{geometry.y()}"
+            f"{geometry.width()}x{geometry.height()}{geometry.x():+d}{geometry.y():+d}"
         )
 
     def _reset_settings(self) -> None:
@@ -1569,6 +1596,7 @@ class MainWindow(QMainWindow):
             target,
             ("manual", text, source, target),
         )
+
     def _queue_translate(self, text: str, source: str, target: str, context: tuple) -> None:
         task = TranslateTask(
             text, source, target, dict(self.config), context, self.task_signals
@@ -1588,7 +1616,7 @@ class MainWindow(QMainWindow):
                 outcome.target_lang,
                 outcome.engine,
             )
-            self._reload_history()
+            self._on_history_changed()
             return
 
         _kind, text, source, target = context
@@ -1615,7 +1643,7 @@ class MainWindow(QMainWindow):
             outcome.target_lang,
             outcome.engine,
         )
-        self._reload_history()
+        self._on_history_changed()
 
     def _on_task_failed(self, message: str, context: object) -> None:
         context = tuple(context)
@@ -1690,8 +1718,8 @@ class MainWindow(QMainWindow):
         popup.source_text = new_text
         popup.source_label.setText(popup._trim_source(new_text))
         popup.result = None
+        # Geri çeviri yalnızca bu balonu ilgilendirir; varsayılan hedef dil değişmez.
         popup.set_target_display(new_target)
-        self._set_target_language(new_target)
         self._popup_seq += 1
         popup.request_id = self._popup_seq
         popup.show_loading(reposition=False)
@@ -1812,7 +1840,36 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Geçmiş / kelimeler
     # ------------------------------------------------------------------
+    def _on_history_changed(self) -> None:
+        """
+        Yeni çeviriden sonra yalnızca görünen listeyi yeniler.
+
+        Binlerce satırlık geçmiş listesi her çeviride baştan kurulursa balon
+        gecikir; liste, geçmiş sayfası açılınca yenilenir.
+        """
+        if self.stack.currentIndex() == 1 and self.isVisible():
+            self._reload_history()
+            return
+        self._history_records = list(self.store.history)
+        self._history_dirty = True
+        self._reload_recent()
+
+    def _reload_recent(self) -> None:
+        self.recent_list.clear()
+        if not self._history_records:
+            empty = QListWidgetItem(t("history.empty"))
+            empty.setFlags(Qt.NoItemFlags)
+            self.recent_list.addItem(empty)
+            return
+        for record in self._history_records[:7]:
+            text = self._format_history(record)
+            item = QListWidgetItem(text)
+            item.setData(Qt.UserRole, record.get("id", ""))
+            item.setToolTip(plain_tooltip(text))
+            self.recent_list.addItem(item)
+
     def _reload_history(self) -> None:
+        self._history_dirty = False
         self._history_records = list(self.store.history)
         query = ""
         if hasattr(self, "history_search"):
@@ -1830,20 +1887,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "history_list"):
             self.history_list.clear()
         if hasattr(self, "recent_list"):
-            self.recent_list.clear()
-
-        if hasattr(self, "recent_list"):
-            if not self._history_records:
-                empty = QListWidgetItem(t("history.empty"))
-                empty.setFlags(Qt.NoItemFlags)
-                self.recent_list.addItem(empty)
-            else:
-                for record in self._history_records[:7]:
-                    text = self._format_history(record)
-                    item = QListWidgetItem(text)
-                    item.setData(Qt.UserRole, record.get("id", ""))
-                    item.setToolTip(text)
-                    self.recent_list.addItem(item)
+            self._reload_recent()
 
         if hasattr(self, "history_list"):
             if not filtered:
@@ -1858,7 +1902,9 @@ class MainWindow(QMainWindow):
                     item = QListWidgetItem(text)
                     item.setData(Qt.UserRole, record.get("id", ""))
                     item.setToolTip(
-                        f"{record.get('source_text', '')}\n{record.get('translation', '')}"
+                        plain_tooltip(
+                            f"{record.get('source_text', '')}\n{record.get('translation', '')}"
+                        )
                     )
                     self.history_list.addItem(item)
 
@@ -2009,7 +2055,7 @@ class MainWindow(QMainWindow):
             translation = record.get("translation", "")
             item = QListWidgetItem(f"{word}   →   {translation}")
             item.setData(Qt.UserRole, record.get("id", ""))
-            item.setToolTip(f"{word}\n{translation}")
+            item.setToolTip(plain_tooltip(f"{word}\n{translation}"))
             self.words_list.addItem(item)
 
     def _selected_word(self) -> dict | None:
@@ -2073,8 +2119,8 @@ class MainWindow(QMainWindow):
                 for record in self.store.words:
                     writer.writerow(
                         [
-                            record.get("word", ""),
-                            record.get("translation", ""),
+                            csv_safe(record.get("word", "")),
+                            csv_safe(record.get("translation", "")),
                             record.get("source_lang", ""),
                             record.get("target_lang", ""),
                             record.get("created", ""),
@@ -2211,8 +2257,6 @@ class MainWindow(QMainWindow):
             self._quit_app()
 
     def closeEvent(self, event) -> None:
-        self._save_geometry()
-        self.store.save_config()
         if self._force_quit or not (self.tray and self.tray.available):
             self._shutdown()
             event.accept()
@@ -2230,7 +2274,13 @@ class MainWindow(QMainWindow):
         if app:
             app.quit()
 
+    def has_running_tasks(self) -> bool:
+        return self.thread_pool.activeThreadCount() > 0
+
     def _shutdown(self) -> None:
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         try:
             self._save_geometry()
             self.store.save_config()
@@ -2270,6 +2320,8 @@ class MainWindow(QMainWindow):
             self.thread_pool.waitForDone(1000)
         except Exception:
             pass
+        # Başarısız OCR'dan kalan ekran görüntüsü kapanıştan sonra diskte kalmasın.
+        clear_last_capture()
 
     # ------------------------------------------------------------------
     # Durum

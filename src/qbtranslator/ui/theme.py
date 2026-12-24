@@ -243,6 +243,9 @@ QToolTip {{
     border: 1px solid #33455a;
     padding: 6px;
 }}
+QScrollArea#PopupScroll, QScrollArea#PopupScroll > QWidget, QLabel#PopupResult {{
+    background: transparent;
+}}
 QFrame#Separator {{
     background: #243040;
     max-height: 1px;

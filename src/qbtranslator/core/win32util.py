@@ -18,6 +18,8 @@ import threading
 import time
 from ctypes import wintypes
 
+from qbtranslator.i18n import t
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -37,6 +39,7 @@ MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
 
 INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 
 VK_CONTROL = 0x11
@@ -45,6 +48,22 @@ VK_SHIFT = 0x10
 VK_LWIN = 0x5B
 VK_RWIN = 0x5C
 VK_C = 0x43
+VK_INSERT = 0x2D
+
+# Parola yöneticileri, pano izleyicilerin görmemesi gereken veriyi bu biçimlerle
+# işaretler. İlk ikisinin varlığı yeterlidir; diğerleri 0 değeri taşırsa geçerlidir.
+EXCLUDE_FORMAT = "ExcludeClipboardContentFromMonitorProcessing"
+_PRIVATE_MARKERS = (EXCLUDE_FORMAT, "Clipboard Viewer Ignore")
+_PRIVATE_IF_ZERO = ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")
+
+# Bu pencerelerde seçim yokken Ctrl+C çalışan programı durdurur.
+_TERMINAL_CLASSES = {
+    "ConsoleWindowClass",
+    "CASCADIA_HOSTING_WINDOW_CLASS",
+    "VirtualConsoleClass",
+    "mintty",
+    "PuTTY",
+}
 
 ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
 
@@ -115,6 +134,13 @@ user32.GetClipboardData.restype = wintypes.HANDLE
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 user32.SetClipboardData.restype = wintypes.HANDLE
 user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
 
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HANDLE
@@ -124,6 +150,8 @@ kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
 kernel32.GlobalUnlock.restype = wintypes.BOOL
 kernel32.GlobalFree.argtypes = [wintypes.HANDLE]
 kernel32.GlobalFree.restype = wintypes.HANDLE
+kernel32.GlobalSize.argtypes = [wintypes.HANDLE]
+kernel32.GlobalSize.restype = ctypes.c_size_t
 
 user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
 user32.SendInput.restype = wintypes.UINT
@@ -216,47 +244,88 @@ def _open_clipboard(retries: int = 6, delay: float = 0.02) -> bool:
     return False
 
 
-def get_clipboard_text() -> str:
-    """Panodaki metni döndürür; metin yoksa boş string."""
-    if not _open_clipboard():
-        return ""
+def _read_open_clipboard(fmt: int, max_bytes: int | None = None) -> bytes:
+    """Açık panodaki veriyi, ayrılan bellek sınırını aşmadan okur."""
+    handle = user32.GetClipboardData(fmt)
+    if not handle:
+        return b""
+    size = int(kernel32.GlobalSize(handle))
+    if max_bytes is not None:
+        size = min(size, max_bytes)
+    ptr = kernel32.GlobalLock(handle)
+    if not ptr:
+        return b""
     try:
-        handle = user32.GetClipboardData(CF_UNICODETEXT)
-        if not handle:
-            return ""
-        ptr = kernel32.GlobalLock(handle)
-        if not ptr:
-            return ""
-        try:
-            return ctypes.wstring_at(ptr) or ""
-        finally:
-            kernel32.GlobalUnlock(handle)
+        return ctypes.string_at(ptr, size)
+    finally:
+        kernel32.GlobalUnlock(handle)
+
+
+def _open_clipboard_is_private() -> bool:
+    for name in _PRIVATE_MARKERS:
+        if user32.IsClipboardFormatAvailable(user32.RegisterClipboardFormatW(name)):
+            return True
+    for name in _PRIVATE_IF_ZERO:
+        fmt = user32.RegisterClipboardFormatW(name)
+        if user32.IsClipboardFormatAvailable(fmt):
+            value = _read_open_clipboard(fmt, 4)
+            if len(value) == 4 and not any(value):
+                return True
+    return False
+
+
+def read_clipboard(max_chars: int | None = None) -> tuple[str, bool] | None:
+    """
+    Panoyu tek oturumda okur: (metin, gizli_mi). Pano açılamazsa None döner.
+
+    gizli_mi: parola yöneticisi gibi bir uygulama içeriğin izlenmemesini istemiş.
+    """
+    if not _open_clipboard():
+        return None
+    try:
+        raw = _read_open_clipboard(
+            CF_UNICODETEXT, None if max_chars is None else max_chars * 2
+        )
+        raw = raw[: len(raw) // 2 * 2]
+        text = raw.decode("utf-16-le", "surrogatepass").split("\0", 1)[0]
+        return text, _open_clipboard_is_private()
     finally:
         user32.CloseClipboard()
 
 
-def set_clipboard_text(text: str) -> bool:
-    """Panoya Unicode metin yazar."""
-    data = ctypes.create_unicode_buffer(text or "")
-    size = ctypes.sizeof(data)
+def get_clipboard_text() -> str:
+    """Panodaki metni döndürür; metin yoksa boş string."""
+    snapshot = read_clipboard()
+    return snapshot[0] if snapshot else ""
+
+
+def _put_open_clipboard(fmt: int, data: bytes) -> bool:
+    handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if not handle:
+        return False
+    ptr = kernel32.GlobalLock(handle)
+    if not ptr:
+        kernel32.GlobalFree(handle)
+        return False
+    ctypes.memmove(ptr, data, len(data))
+    kernel32.GlobalUnlock(handle)
+    if not user32.SetClipboardData(fmt, handle):
+        kernel32.GlobalFree(handle)
+        return False
+    return True
+
+
+def set_clipboard_text(text: str, private: bool = False) -> bool:
+    """Panoya Unicode metin yazar. private: pano geçmişine ve buluta alınmasın."""
+    data = (text or "").encode("utf-16-le", "surrogatepass") + b"\0\0"
     if not _open_clipboard():
         return False
     try:
         if not user32.EmptyClipboard():
             return False
-        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
-        if not handle:
-            return False
-        ptr = kernel32.GlobalLock(handle)
-        if not ptr:
-            kernel32.GlobalFree(handle)
-            return False
-        ctypes.memmove(ptr, data, size)
-        kernel32.GlobalUnlock(handle)
-        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
-            kernel32.GlobalFree(handle)
-            return False
-        return True
+        if private:
+            _put_open_clipboard(user32.RegisterClipboardFormatW(EXCLUDE_FORMAT), b"\0" * 4)
+        return _put_open_clipboard(CF_UNICODETEXT, data)
     finally:
         user32.CloseClipboard()
 
@@ -275,12 +344,40 @@ def _key_event(vk: int, flags: int = 0) -> INPUT:
     )
 
 
+def _window_class(hwnd) -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buffer, len(buffer))
+    return buffer.value
+
+
+def foreground_is_terminal() -> bool:
+    """Etkin pencere bilinen bir terminal penceresi mi?"""
+    hwnd = user32.GetForegroundWindow()
+    return bool(hwnd) and _window_class(hwnd) in _TERMINAL_CLASSES
+
+
+def send_copy() -> bool:
+    """
+    Etkin pencereye uygun kopyalama kısayolunu gönderir.
+
+    Terminallerde Ctrl+Insert kullanılır: seçim yoksa Ctrl+C çalışan programı
+    durdurur, Ctrl+Insert ise durdurmaz.
+    """
+    if foreground_is_terminal():
+        return _send_ctrl(VK_INSERT, KEYEVENTF_EXTENDEDKEY)
+    return send_ctrl_c()
+
+
 def send_ctrl_c() -> bool:
     """Etkin pencereye Ctrl+C gönderir. Başarılıysa True döner."""
+    return _send_ctrl(VK_C)
+
+
+def _send_ctrl(vk: int, flags: int = 0) -> bool:
     events = (INPUT * 4)(
         _key_event(VK_CONTROL),
-        _key_event(VK_C),
-        _key_event(VK_C, KEYEVENTF_KEYUP),
+        _key_event(vk, flags),
+        _key_event(vk, flags | KEYEVENTF_KEYUP),
         _key_event(VK_CONTROL, KEYEVENTF_KEYUP),
     )
     if user32.SendInput(4, events, ctypes.sizeof(INPUT)) == 4:
@@ -288,8 +385,8 @@ def send_ctrl_c() -> bool:
     # Yedek yol: bazı ortamlarda SendInput engellenebilir; eski API'ye düş.
     try:
         user32.keybd_event(VK_CONTROL, 0, 0, 0)
-        user32.keybd_event(VK_C, 0, 0, 0)
-        user32.keybd_event(VK_C, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(vk, 0, flags, 0)
+        user32.keybd_event(vk, 0, flags | KEYEVENTF_KEYUP, 0)
         user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
         return True
     except Exception:
@@ -305,7 +402,7 @@ def get_modifier_flags() -> tuple[bool, bool, bool]:
     return (_is_pressed(VK_CONTROL), _is_pressed(VK_MENU), _is_pressed(VK_SHIFT))
 
 
-def wait_modifiers_released(timeout: float = 1.2) -> bool:
+def wait_modifiers_released(timeout: float = 2.0) -> bool:
     """Kısayol tuşları bırakılana kadar bekler (Ctrl+C'den önce gerekli)."""
     keys = (VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN)
     deadline = time.time() + timeout
@@ -318,32 +415,36 @@ def wait_modifiers_released(timeout: float = 1.2) -> bool:
 
 def capture_selected_text(restore_clipboard: bool = True) -> str:
     """
-    Etkin uygulamadaki seçimi Ctrl+C ile panoya kopyalar ve okur.
+    Etkin uygulamadaki seçimi kopyalama kısayoluyla panoya alır ve okur.
 
     Dönüş: seçilen metin (yakalanamazsa boş string). Hata fırlatmaz.
     """
     try:
-        previous = get_clipboard_text()
+        previous, previous_private = read_clipboard() or ("", False)
         before_seq = get_clipboard_sequence()
 
         # Kısayol tuş kombinasyonu hâlâ basılıysa önce bırakılmasını bekle,
-        # aksi halde Ctrl+C yerine AltGr/Ctrl+Alt kombinasyonları tetiklenebilir.
-        wait_modifiers_released()
+        # aksi halde Ctrl+C yerine Ctrl+Alt+C veya Ctrl+Win+C tetiklenir.
+        if not wait_modifiers_released():
+            return ""
         time.sleep(0.08)
 
-        send_ctrl_c()
+        send_copy()
 
         text = ""
+        changed = False
         deadline = time.time() + 0.9
         while time.time() < deadline:
             time.sleep(0.04)
             if get_clipboard_sequence() != before_seq:
+                changed = True
                 text = get_clipboard_text()
                 break
 
-        if restore_clipboard and previous and text and text != previous:
-            # Kullanıcı seçimi kopyalamak istemedi; eski panoyu geri koy.
-            set_clipboard_text(previous)
+        if restore_clipboard and changed and previous and text != previous:
+            # Kullanıcı seçimi kopyalamak istemedi; eski panoyu geri koy. Eski
+            # içerik gizli işaretliyse (parola) işaret de korunur.
+            set_clipboard_text(previous, private=previous_private)
 
         return (text or "").strip()
     except Exception:
@@ -391,7 +492,7 @@ def parse_hotkey(spec: str, require_modifier: bool = True) -> tuple[int, int]:
     """
     parts = [p for p in re.split(r"[+\s]+", (spec or "").strip().lower()) if p]
     if not parts:
-        raise ValueError("Kısayol boş olamaz.")
+        raise ValueError(t("hotkey.error.empty"))
 
     mods = 0
     vk = None
@@ -407,12 +508,18 @@ def parse_hotkey(spec: str, require_modifier: bool = True) -> tuple[int, int]:
         elif part in _SPECIAL_KEYS:
             vk = _SPECIAL_KEYS[part]
         else:
-            raise ValueError(f"Bilinmeyen tuş: {part}")
+            raise ValueError(t("hotkey.error.unknown_key", token=part))
 
     if vk is None:
-        raise ValueError("Kısayolda bir normal tuş olmalı (örn. ctrl+alt+t).")
+        raise ValueError(t("hotkey.error.no_key"))
     if require_modifier and mods == 0:
-        raise ValueError("En az bir değiştirici tuş gerekli (Ctrl, Alt, Shift veya Win).")
+        raise ValueError(t("hotkey.modifier_required"))
+    if mods == MOD_SHIFT and not 0x70 <= vk <= 0x7B:
+        # Shift+A genel kısayol olursa hiçbir uygulamada büyük A yazılamaz.
+        raise ValueError(t("hotkey.error.shift_only"))
+    if mods == MOD_CONTROL and vk in (VK_C, VK_INSERT):
+        # Uygulama seçimi bu kısayollarla kopyalar; kendi kendini engeller.
+        raise ValueError(t("hotkey.error.reserved"))
 
     return mods | MOD_NOREPEAT, vk
 
@@ -486,11 +593,12 @@ class GlobalHotkey:
         finally:
             if registered:
                 user32.UnregisterHotKey(None, self.HOTKEY_ID)
-            self._registered = False
+            # Geç sonlanan eski thread, yeni dinleyicinin durumunu ezmesin.
             if self._thread is current:
+                self._registered = False
                 self._thread = None
-            self._thread_id = None
-            self._ready.set()
+                self._thread_id = None
+                self._ready.set()
 
     def stop(self) -> None:
         stop_event = self._stop
@@ -508,7 +616,13 @@ class GlobalHotkey:
 # Pano izleyici
 # --------------------------------------------------------------------------
 class ClipboardWatcher(threading.Thread):
-    """Panodaki metin değişimlerini izleyen thread."""
+    """
+    Panodaki metin değişimlerini izleyen thread.
+
+    Parola yöneticilerinin gizli işaretlediği içerik geri çağrıma verilmez.
+    """
+
+    MAX_CHARS = 20_000
 
     def __init__(self, callback, interval: float = 0.45) -> None:
         super().__init__(daemon=True, name="ClipboardWatcher")
@@ -516,7 +630,7 @@ class ClipboardWatcher(threading.Thread):
         self._interval = interval
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
-        self._last_seq = get_clipboard_sequence()
+        self._last_seq: int | None = get_clipboard_sequence()
 
     def sync(self) -> None:
         """Mevcut pano durumunu 'görüldü' olarak işaretler (kendi yazdıklarımız için)."""
@@ -534,8 +648,15 @@ class ClipboardWatcher(threading.Thread):
                     if seq == self._last_seq:
                         continue
                     self._last_seq = seq
-                text = get_clipboard_text().strip()
-                if text:
+                snapshot = read_clipboard(self.MAX_CHARS)
+                if snapshot is None:
+                    # Pano başka bir uygulamada açık; sonraki turda yeniden dene.
+                    with self._lock:
+                        self._last_seq = None
+                    continue
+                text, private = snapshot
+                text = text.strip()
+                if text and not private:
                     self._callback(text)
             except Exception:
                 continue
@@ -600,8 +721,13 @@ def reset_window_region(hwnd: int) -> bool:
     return set_window_region_hole(hwnd, None)
 
 
-def find_window_by_title(title: str) -> int:
-    """Gizli/ikonik pencereler dahil başlıkla üst düzey pencere arar."""
+def find_window_by_title(title: str, class_prefix: str = "") -> int:
+    """
+    Gizli/ikonik pencereler dahil başlıkla üst düzey pencere arar.
+
+    class_prefix verilirse yalnızca o pencere sınıfı eşleşir. Aynı addaki bir
+    klasörü gösteren Explorer penceresi böylece uygulama sanılmaz.
+    """
     found: list[int] = []
 
     def callback(hwnd, _lparam):
@@ -609,7 +735,7 @@ def find_window_by_title(title: str) -> int:
         if length:
             buffer = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, buffer, length + 1)
-            if buffer.value == title:
+            if buffer.value == title and _window_class(hwnd).startswith(class_prefix):
                 found.append(int(hwnd))
                 return False
         return True
@@ -623,7 +749,7 @@ def find_window_by_title(title: str) -> int:
 
 def activate_window_by_title(title: str) -> bool:
     """Aynı uygulamanın açık penceresini öne getirir (tek örnek kontrolü)."""
-    hwnd = find_window_by_title(title)
+    hwnd = find_window_by_title(title, class_prefix="Qt")
     if not hwnd:
         return False
     SW_RESTORE = 9
@@ -636,7 +762,7 @@ def activate_window_by_title(title: str) -> bool:
 
 def close_window_by_title(title: str) -> bool:
     """Pencereye WM_CLOSE gönderir (uygulama kendi kapanış akışını çalıştırır)."""
-    hwnd = find_window_by_title(title)
+    hwnd = find_window_by_title(title, class_prefix="Qt")
     if not hwnd:
         return False
     WM_CLOSE = 0x0010

@@ -126,6 +126,11 @@ class RegionSelector(QWidget):
             return
         super().keyPressEvent(event)
 
+    def closeEvent(self, event) -> None:
+        # Alt+F4 ile kapanırsa ana pencere OCR'ı "sürüyor" sanıp kilitlenmesin.
+        self._cancel()
+        super().closeEvent(event)
+
     def _cancel(self) -> None:
         if self._done:
             return

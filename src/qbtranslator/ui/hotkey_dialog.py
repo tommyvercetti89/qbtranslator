@@ -99,7 +99,11 @@ class HotkeyCaptureDialog(QDialog):
             except ValueError:
                 pass
 
+        # Odak alan bir alt öğe Boşluk, Enter ve Ctrl+A gibi tuşları kendisi işler.
+        for widget in (self.value, self.clear_button, self.cancel_button, self.save_button):
+            widget.setFocusPolicy(Qt.NoFocus)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setFocus()
 
     @property
     def spec(self) -> str:
@@ -135,6 +139,10 @@ class HotkeyCaptureDialog(QDialog):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key_Escape:
             self.reject()
+            return
+        plain_enter = event.key() in (Qt.Key_Return, Qt.Key_Enter) and not self._modifier_text(event)
+        if plain_enter and self.save_button.isEnabled():
+            self.accept()
             return
         if event.key() in {
             Qt.Key_Control,

@@ -28,6 +28,14 @@ class FakeProcess:
         self.killed.set()
 
 
+def wait_for_process(processes: list[FakeProcess], index: int) -> FakeProcess:
+    """Thread'in süreci oluşturmasını bekler; zamanlamaya güvenmez."""
+    deadline = time.time() + 2.0
+    while len(processes) <= index and time.time() < deadline:
+        time.sleep(0.005)
+    return processes[index]
+
+
 class SpeechEngineTests(unittest.TestCase):
     def test_stop_kills_running_process(self) -> None:
         processes: list[FakeProcess] = []
@@ -43,7 +51,7 @@ class SpeechEngineTests(unittest.TestCase):
         ), patch.object(engine, "_job", None):
             worker = threading.Thread(target=engine.speak, args=("merhaba",), daemon=True)
             worker.start()
-            self.assertTrue(processes[0].started.wait(1.0))
+            self.assertTrue(wait_for_process(processes, 0).started.wait(1.0))
             self.assertTrue(engine.is_speaking)
 
             engine.stop()
@@ -69,7 +77,7 @@ class SpeechEngineTests(unittest.TestCase):
         ), patch.object(engine, "_job", None):
             first = threading.Thread(target=engine.speak, args=("birinci",), daemon=True)
             first.start()
-            self.assertTrue(processes[0].started.wait(1.0))
+            self.assertTrue(wait_for_process(processes, 0).started.wait(1.0))
 
             second = threading.Thread(target=engine.speak, args=("ikinci",), daemon=True)
             second.start()

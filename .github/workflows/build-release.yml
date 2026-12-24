@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,10 +36,13 @@ jobs:
       - name: Test
         run: |
           python -m ruff check src tests
-          python -m pytest -o addopts="" -q
+          python -m pytest -o addopts="" -q -rs
 
       - name: Build packages
         run: powershell -ExecutionPolicy Bypass -File build_tools/build.ps1
+
+      - name: Verify installer
+        run: powershell -ExecutionPolicy Bypass -File build_tools/verify_installer.ps1
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4

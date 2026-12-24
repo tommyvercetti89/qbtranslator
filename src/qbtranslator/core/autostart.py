@@ -25,7 +25,11 @@ def _launch_script() -> Path:
 def command_line() -> str:
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}" --background'
-    return f'"{_interpreter()}" "{_launch_script()}" --background'
+    script = _launch_script()
+    if script.is_file():
+        return f'"{_interpreter()}" "{script}" --background'
+    # pip ile kurulan pakette run.py bulunmaz.
+    return f'"{_interpreter()}" -m qbtranslator --background'
 
 
 def is_enabled(value_name: str = DEFAULT_VALUE_NAME) -> bool:
