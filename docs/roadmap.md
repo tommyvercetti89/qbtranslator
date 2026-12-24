@@ -18,6 +18,14 @@ The detailed comparison with the archived Tkinter version is in
 - [x] Automated tests, Ruff, CI and packaged selftest
 - [x] Security policy, third-party notices and release guide
 
+## 2.1.0 - Security and reliability release
+
+- [x] Plain text display for all external content
+- [x] Absolute paths for external programs and safe HTTP redirects
+- [x] API key encryption with Windows DPAPI
+- [x] Private clipboard content support
+- [x] Regression tests, Windows integration tests and installer verification
+
 ## Next
 
 - [ ] Code signing for Windows SmartScreen reputation
