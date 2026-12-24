@@ -33,4 +33,6 @@ jobs:
       - name: Look
         env:
           PYTHONIOENCODING: utf-8
-        run: python check/look.py
+        run: |
+          foreach ($i in 1..4) { python check/start.py src; python check/start.py check/old_src }
+          python check/start.py src p
