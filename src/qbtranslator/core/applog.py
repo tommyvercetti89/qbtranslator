@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import sys
+import threading
 from pathlib import Path
 
 
@@ -47,4 +48,12 @@ def setup_logging(data_dir: Path) -> None:
         )
         sys.__excepthook__(exc_type, exc_value, traceback)
 
+    def _thread_excepthook(args) -> None:
+        if args.exc_type is not SystemExit:
+            name = args.thread.name if args.thread else "?"
+            logging.getLogger("unhandled").error(
+                "Arka plan hatası (%s)", name, exc_info=(args.exc_type, args.exc_value, args.exc_traceback)
+            )
+
     sys.excepthook = _excepthook
+    threading.excepthook = _thread_excepthook

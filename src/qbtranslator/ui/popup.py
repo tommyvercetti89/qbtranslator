@@ -1,149 +1,127 @@
-"""PySide6 çeviri balonu prototipi."""
+"""
+İmlecin yanında açılan çeviri balonu.
+
+Üstte nötr zeminde kaynak, altta turkuaz zeminde çeviri durur. Gölgeyi ve köşe
+yuvarlamasını Qt yerine Windows çizer.
+"""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (
-    QComboBox,
-    QCompleter,
-    QDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from qbtranslator.core.langs import label_to_code, language_label, language_name, target_labels
+from qbtranslator.core.appinfo import APP_NAME
+from qbtranslator.core.langs import language_name
 from qbtranslator.core.win32util import GlobalHotkey
 from qbtranslator.i18n import get_language, t
-from qbtranslator.ui.language_picker import LanguagePickerDialog
-from qbtranslator.ui.theme import (
-    MUTED,
-    RED,
-    TEXT,
-)
+from qbtranslator.ui.language_picker import LanguageButton
+from qbtranslator.ui.widgets import IconButton, plain_label, round_corners, set_state
 
-RESULT_WIDTH = 480
-RESULT_MIN_HEIGHT = 44
-RESULT_MAX_HEIGHT = 290
+WIDTH = 480
+RESULT_WIDTH = WIDTH - 46
+RESULT_MAX_HEIGHT = 300
+SOURCE_LIMIT = 220
+LONG_TEXT = 160
 
 
 class _EscapeBridge(QObject):
     triggered = Signal()
 
 
-class _TargetCombo(QComboBox):
-    popup_shown = Signal()
-    popup_hidden = Signal()
-
-    def showPopup(self) -> None:
-        super().showPopup()
-        self.popup_shown.emit()
-
-    def hidePopup(self) -> None:
-        super().hidePopup()
-        self.popup_hidden.emit()
-
-
 class TranslationPopup(QWidget):
-    """İmlecin yanında açılan, çerçevesiz ve sürüklenebilir balon."""
+    """app: config, copy_text, speak_text, save_popup_word ve on_popup_* sağlayan nesne."""
 
-    def __init__(self, app, source_text: str, source_lang: str = "auto") -> None:
+    def __init__(self, app, source_text: str) -> None:
         super().__init__(None)
         self.app = app
-        self.ui_lang = get_language()
-        self.target_labels = target_labels(self.ui_lang)
         self.source_text = source_text or ""
-        self.source_lang = source_lang or "auto"
         self.result = None
-        self.target_code = app.config.get("target_lang", "tr")
         self.request_id = 0
+        self.remember = True
+        self._confirm = None
+        self._failed = False
         self._drag_pos: QPoint | None = None
         self._closing = False
-        self._actions_enabled = False
+        self._picker_open = False
 
-        self.setWindowFlags(
-            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-        )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setObjectName("Popup")
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setFixedWidth(560)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFixedWidth(WIDTH)
 
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._on_autohide)
-
         self._escape_bridge = _EscapeBridge(self)
         self._escape_bridge.triggered.connect(self.close)
         self._escape_listener = GlobalHotkey()
         self._escape_started = False
-
         self._build()
 
     # ------------------------------------------------------------------
     def _build(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(18, 18, 18, 18)
+        # Bir piksellik kenar; gölge çizilmeyen Windows 10'da balonu zeminden ayırır.
+        outer.setContentsMargins(1, 1, 1, 1)
+        outer.setSpacing(0)
 
-        self.panel = QFrame(self)
-        self.panel.setObjectName("PopupPanel")
-        outer.addWidget(self.panel)
-
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(38)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 175))
-        self.panel.setGraphicsEffect(shadow)
-
-        layout = QVBoxLayout(self.panel)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(9)
-
-        header = QHBoxLayout()
-        header.setSpacing(8)
-        self.header_title = QLabel(t("popup.title"), self.panel)
-        self.header_title.setObjectName("PopupTitle")
-        header.addWidget(self.header_title)
-        header.addStretch(1)
-
-        close_button = QPushButton("✕", self.panel)
-        close_button.setObjectName("Ghost")
-        close_button.setFixedSize(26, 26)
-        close_button.setToolTip(t("popup.close_tooltip"))
+        self.head = QWidget()
+        self.head.setObjectName("SourcePane")
+        self.head.setAttribute(Qt.WA_StyledBackground, True)
+        head = QHBoxLayout(self.head)
+        head.setContentsMargins(22, 10, 10, 12)
+        head.setSpacing(10)
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        self.source_language = plain_label(name="Soft")
+        texts.addWidget(self.source_language)
+        # Düz metin: kopyalanan HTML'deki file:// görseli SMB bağlantısı açabilir.
+        self.source_label = plain_label(name="PopupSource", wrap=True)
+        texts.addWidget(self.source_label)
+        head.addLayout(texts, 1)
+        close_button = IconButton("close", t("popup.close_tooltip"), role="soft")
         close_button.clicked.connect(self.close)
-        header.addWidget(close_button)
-        layout.addLayout(header)
+        head.addWidget(close_button, 0, Qt.AlignTop)
+        outer.addWidget(self.head)
 
-        self.source_label = QLabel(self._trim_source(self.source_text), self.panel)
-        self.source_label.setObjectName("PopupSource")
-        # Varsayılan biçim HTML'i yorumlar: kopyalanan metindeki
-        # <img src="file://sunucu/..."> Windows'ta SMB bağlantısı açıp NTLM
-        # özetini sızdırabilir. Dış kaynaklı metin her zaman düz gösterilir.
-        self.source_label.setTextFormat(Qt.PlainText)
-        self.source_label.setWordWrap(True)
-        self.source_label.setMaximumWidth(480)
-        self.source_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        layout.addWidget(self.source_label)
+        self.body = QWidget()
+        self.body.setObjectName("TargetPane")
+        self.body.setAttribute(Qt.WA_StyledBackground, True)
+        body = QVBoxLayout(self.body)
+        body.setContentsMargins(22, 10, 22, 16)
+        body.setSpacing(8)
+        top = QHBoxLayout()
+        self.target_button = LanguageButton(
+            t("common.target_language"),
+            self.app.config.get("target_lang", "tr"),
+            style="Plain",
+            on_target=True,
+        )
+        self.target_button.code_changed.connect(
+            lambda code: self.app.on_popup_target_changed(self, code)
+        )
+        self.target_button.opened.connect(lambda: self._set_picker_open(True))
+        self.target_button.closed.connect(lambda: self._set_picker_open(False))
+        top.addSpacing(-16)
+        top.addWidget(self.target_button)
+        top.addStretch(1)
+        self.status_label = plain_label()
+        top.addWidget(self.status_label)
+        body.addLayout(top)
 
-        separator = QFrame(self.panel)
-        separator.setObjectName("Separator")
-        separator.setFixedHeight(1)
-        layout.addWidget(separator)
-
-        self.result_label = QLabel("…")
-        self.result_label.setObjectName("PopupResult")
-        self.result_label.setTextFormat(Qt.PlainText)
-        self.result_label.setWordWrap(True)
+        self.result_label = plain_label("...", "PopupResult", wrap=True)
         self.result_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.result_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        # Uzun çeviriler kesilmesin; sığmayan metin kaydırılır.
-        self.result_scroll = QScrollArea(self.panel)
-        self.result_scroll.setObjectName("PopupScroll")
+        self.result_scroll = QScrollArea()
         self.result_scroll.setFrameShape(QFrame.NoFrame)
         self.result_scroll.setWidgetResizable(True)
         self.result_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -151,275 +129,201 @@ class TranslationPopup(QWidget):
         self.result_scroll.setWidget(self.result_label)
         self.result_scroll.viewport().setAutoFillBackground(False)
         self.result_label.setAutoFillBackground(False)
-        layout.addWidget(self.result_scroll)
+        body.addWidget(self.result_scroll)
 
-        self.status_label = QLabel("", self.panel)
-        self.status_label.setObjectName("PopupStatus")
-        self.status_label.setTextFormat(Qt.PlainText)
-        layout.addWidget(self.status_label)
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        self.confirm_button = QPushButton(t("popup.translate_anyway"))
+        self.confirm_button.clicked.connect(self._on_confirm)
+        actions.addWidget(self.confirm_button)
+        self.copy_button = IconButton("copy", t("common.copy"), t("common.copy"), "Main", "target_deep")
+        self.copy_button.clicked.connect(self._copy)
+        actions.addWidget(self.copy_button)
+        self.speak_button = IconButton("speak", t("common.read"), t("common.read"), role="on_target")
+        self.speak_button.clicked.connect(self._speak)
+        actions.addWidget(self.speak_button)
+        self.save_button = IconButton("save", t("common.save_word"), t("common.save"), role="on_target")
+        self.save_button.clicked.connect(self._save)
+        actions.addWidget(self.save_button)
+        actions.addStretch(1)
+        self.swap_button = IconButton("swap", t("popup.swap_tooltip"), role="on_target")
+        self.swap_button.setObjectName("Plain")
+        self.swap_button.clicked.connect(lambda: self.app.swap_popup(self))
+        actions.addWidget(self.swap_button)
+        body.addLayout(actions)
+        outer.addWidget(self.body)
 
-        target_row = QHBoxLayout()
-        target_row.setSpacing(7)
-        target_label = QLabel(t("popup.target"), self.panel)
-        target_label.setObjectName("PopupStatus")
-        target_row.addWidget(target_label)
-
-        self.target_combo = _TargetCombo(self.panel)
-        self.target_combo.setEditable(True)
-        self.target_combo.addItems(self.target_labels)
-        self.target_combo.setFixedWidth(250)
-        self.target_combo.setCurrentText(
-            language_label(self.target_code, self.ui_lang, include_auto=False)
-        )
-        completer = QCompleter(self.target_labels, self.target_combo)
-        completer.setFilterMode(Qt.MatchContains)
-        completer.setCaseSensitivity(Qt.CaseInsensitive)
-        completer.setCompletionMode(QCompleter.PopupCompletion)
-        self.target_combo.setCompleter(completer)
-        self.target_combo.activated.connect(self._on_target_changed)
-        self.target_combo.lineEdit().editingFinished.connect(self._on_target_changed)
-        self.target_combo.popup_shown.connect(self._on_combo_popup_shown)
-        self.target_combo.popup_hidden.connect(self._on_combo_popup_hidden)
-        target_row.addWidget(self.target_combo)
-
-        self.language_search_button = QPushButton("⌕", self.panel)
-        self.language_search_button.setObjectName("Ghost")
-        self.language_search_button.setFixedWidth(30)
-        self.language_search_button.setToolTip(t("language_picker.title"))
-        self.language_search_button.clicked.connect(self._open_language_picker)
-        target_row.addWidget(self.language_search_button)
-
-        self.swap_button = QPushButton("⇄", self.panel)
-        self.swap_button.setObjectName("Ghost")
-        self.swap_button.setFixedWidth(38)
-        self.swap_button.setToolTip(t("popup.swap_tooltip"))
-        self.swap_button.clicked.connect(self._on_swap)
-        target_row.addWidget(self.swap_button)
-        target_row.addStretch(1)
-        layout.addLayout(target_row)
-
-        buttons = QHBoxLayout()
-        buttons.setSpacing(7)
-        self.copy_button = self._button(buttons, t("common.copy"), self._copy)
-        self.speak_button = self._button(buttons, t("common.read"), self._speak)
-        self.save_button = self._button(buttons, t("common.save_word"), self._save)
-        buttons.addStretch(1)
-        self.close_button = self._button(buttons, t("common.close"), self.close)
-        layout.addLayout(buttons)
-
-        self.header_title.installEventFilter(self)
-        self.panel.installEventFilter(self)
-        for widget in self.findChildren(QWidget):
+        for widget in (self, *self.findChildren(QWidget)):
             widget.installEventFilter(self)
-        self.installEventFilter(self)
-        self.set_actions_enabled(False)
-
-    @staticmethod
-    def _button(layout: QHBoxLayout, text: str, callback) -> QPushButton:
-        button = QPushButton(text)
-        button.clicked.connect(callback)
-        layout.addWidget(button)
-        return button
+        self.set_source(self.source_text)
+        self._set_mode("loading")
 
     # ------------------------------------------------------------------
-    def set_actions_enabled(self, enabled: bool) -> None:
-        self._actions_enabled = enabled
-        for button in (self.copy_button, self.speak_button, self.save_button):
-            button.setEnabled(enabled)
-        self.swap_button.setEnabled(enabled and self.result is not None)
-
-    def set_target_display(self, code: str) -> None:
-        if not code or code == "auto":
+    def set_source(self, text: str, language: str = "", masked: bool = False) -> None:
+        """masked: metin gizli veri olabilir; ekranda noktalarla gösterilir."""
+        self.source_text = text or ""
+        if not self.source_text.strip():
+            self.source_language.setText(APP_NAME)
+            self.source_label.hide()
             return
-        self.target_code = code
-        self.target_combo.blockSignals(True)
-        self.target_combo.setCurrentText(
-            language_label(code, self.ui_lang, include_auto=False)
-        )
-        self.target_combo.blockSignals(False)
+        self.source_label.show()
+        shown = " ".join(self.source_text[: SOURCE_LIMIT * 4].split())
+        if len(shown) > SOURCE_LIMIT:
+            shown = shown[: SOURCE_LIMIT - 3] + "..."
+        self.source_label.setText("\u2022" * 8 if masked else shown)
+        name = language_name(language, get_language()) if language not in ("", "auto") else ""
+        self.source_language.setText(name or t("common.source"))
 
-    # ------------------------------------------------------------------
-    def show_loading(self, source_text: str | None = None, reposition: bool = True) -> None:
-        if source_text is not None:
-            self.source_text = source_text
-            self.source_label.setText(self._trim_source(source_text))
+    def _set_mode(self, mode: str) -> None:
+        """mode: loading, result, error, confirm"""
+        self._failed = mode == "error"
+        has_result = mode == "result"
+        has_text = bool(self.source_text.strip())
+        for button in (self.copy_button, self.speak_button, self.save_button, self.swap_button):
+            button.setVisible(has_text and mode in ("loading", "result"))
+            button.setEnabled(has_result)
+        self.confirm_button.setVisible(mode == "confirm")
+        self.target_button.setVisible(mode != "confirm" and has_text)
+
+    def show_loading(self, message: str = "") -> None:
         self.result = None
-        self.header_title.setText(t("popup.loading"))
-        self.result_label.setStyleSheet(f"color: {MUTED}; font-size: 12pt;")
-        self.result_label.setText("...")
-        self.status_label.setText("")
-        self.set_actions_enabled(False)
-        self._adjust_size()
-        if reposition:
-            self._show_near_cursor()
-        else:
-            self._restart_autohide()
+        self._show_status("" if message else t("common.translating"))
+        self._show_text(message or "...", small=bool(message))
+        self._set_mode("loading")
+        self._present()
 
     def show_result(self, outcome) -> None:
         self.result = outcome
-        self.header_title.setText(t("popup.title"))
-        self.result_label.setStyleSheet(f"color: {TEXT}; font-size: 12pt;")
-        self.result_label.setText(outcome.text)
-        source = (
-            language_name(outcome.source_lang, self.ui_lang)
-            if outcome.source_lang
-            else "?"
-        )
-        self.status_label.setText(
-            t(
-                "popup.status",
-                source=source,
-                target=language_name(outcome.target_lang, self.ui_lang),
-                engine=outcome.engine_label,
-            )
-        )
-        self.set_target_display(outcome.target_lang)
-        self.set_actions_enabled(True)
-        self.swap_button.setEnabled(bool(outcome.source_lang))
-        self._adjust_size()
-        if not self.isVisible():
-            self._show_near_cursor()
-        self._restart_autohide()
+        self.set_source(self.source_text, outcome.source_lang)
+        code = self.target_button.code
+        actual = outcome.target_lang if outcome.target_lang != code else ""
+        self.target_button.set_code(code, actual=actual)
+        self._show_status(outcome.engine_label)
+        self._show_text(outcome.text)
+        self._set_mode("result")
+        self.swap_button.setEnabled(outcome.source_lang not in ("", "auto"))
+        self._present()
 
     def show_error(self, message: str) -> None:
         self.result = None
-        self.header_title.setText(t("popup.title"))
-        self.result_label.setStyleSheet(f"color: {RED}; font-size: 10pt;")
-        self.result_label.setText(message)
-        self.status_label.setText(t("popup.error"))
-        self.set_actions_enabled(False)
-        self._adjust_size()
-        if not self.isVisible():
+        self._show_status(t("common.error"))
+        self._show_text(message, small=True)
+        self._set_mode("error")
+        self._present()
+
+    def show_confirm(self, message: str, on_accept) -> None:
+        """Metni göndermeden önce sorar. on_accept: kullanıcı onaylarsa çağrılır."""
+        self._confirm = on_accept
+        self._show_status("")
+        self._show_text(message, small=True)
+        self._set_mode("confirm")
+        self._present()
+
+    def _on_confirm(self) -> None:
+        action, self._confirm = self._confirm, None
+        if action is not None:
+            action()
+
+    def _show_status(self, text: str) -> None:
+        self.status_label.setText(text)
+        self.status_label.setVisible(bool(text))
+
+    def _show_text(self, text: str, small: bool = False) -> None:
+        set_state(self.result_label, "long", "true" if small or len(text) > LONG_TEXT else "false")
+        self.result_label.setText(text)
+
+    def set_speaking(self, speaking: bool) -> None:
+        self.speak_button.setText(t("common.stop") if speaking else t("common.read"))
+
+    # ------------------------------------------------------------------
+    def _copy(self) -> None:
+        if self.result:
+            self.app.copy_text(self.result.text)
+            self._flash(self.copy_button, t("popup.copied"), t("common.copy"))
+
+    def _speak(self) -> None:
+        if self.result:
+            self.app.speak_text(self.result.text)
+
+    def _save(self) -> None:
+        if self.result:
+            saved = self.app.save_popup_word(self)
+            self._flash(
+                self.save_button, t("popup.saved") if saved else t("popup.exists"), t("common.save")
+            )
+
+    def _flash(self, button: QPushButton, text: str, original: str) -> None:
+        button.setText(text)
+        QTimer.singleShot(1300, button, lambda: button.setText(original))
+
+    # ------------------------------------------------------------------
+    def _present(self) -> None:
+        """Boyutu metne göre ayarlar; kapalıysa imlecin yanında açar."""
+        self.result_label.ensurePolished()
+        needed = self.result_label.heightForWidth(RESULT_WIDTH) + 2
+        self.result_scroll.setFixedHeight(max(32, min(RESULT_MAX_HEIGHT, needed)))
+        self.result_scroll.verticalScrollBar().setValue(0)
+        # Gizlenen düğmeler sonraki olay turunda hesaba katılır; balon ise şimdi boyutlanmalı.
+        for pane in (self.head, self.body):
+            pane.layout().invalidate()
+            pane.layout().activate()
+            pane.updateGeometry()
+        self.layout().invalidate()
+        self.layout().activate()
+        self.resize(WIDTH, self.layout().totalHeightForWidth(WIDTH))
+        if self.isVisible():
+            self._keep_on_screen(self.pos())
+        else:
             self._show_near_cursor()
         self._restart_autohide()
 
+    def _screen_area(self, point: QPoint) -> QRect:
+        screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
+        return screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+
+    def _keep_on_screen(self, position: QPoint) -> None:
+        area = self._screen_area(position)
+        x = max(area.left() + 8, min(position.x(), area.right() - self.width() - 8))
+        y = max(area.top() + 8, min(position.y(), area.bottom() - self.height() - 8))
+        self.move(x, y)
+
+    def _show_near_cursor(self) -> None:
+        cursor = QCursor.pos()
+        area = self._screen_area(cursor)
+        x, y = cursor.x() + 14, cursor.y() + 22
+        if x + self.width() > area.right() - 8:
+            x = cursor.x() - self.width() - 14
+        if y + self.height() > area.bottom() - 8:
+            y = cursor.y() - self.height() - 16
+        round_corners(self)
+        self._keep_on_screen(QPoint(x, y))
+        self.show()
+        self.raise_()
+
     # ------------------------------------------------------------------
-    def _on_combo_popup_shown(self) -> None:
-        self._hide_timer.stop()
-        self._stop_escape_listener()
-
-    def _on_combo_popup_hidden(self) -> None:
-        if not self.isVisible():
-            return
-        self._start_escape_listener()
-        self._restart_autohide()
-
-    def _open_language_picker(self) -> None:
-        self._hide_timer.stop()
-        self._stop_escape_listener()
-        dialog = LanguagePickerDialog(self, self.target_code, self.ui_lang)
-        if dialog.exec() == QDialog.Accepted and dialog.selected_code:
-            self.target_code = dialog.selected_code
-            self.set_target_display(dialog.selected_code)
-            self.app.on_popup_target_changed(self, dialog.selected_code)
-        if self.isVisible():
+    def _set_picker_open(self, is_open: bool) -> None:
+        # Dil listesi açıkken Esc yalnızca listeyi kapatmalı.
+        self._picker_open = is_open
+        if is_open:
+            self._hide_timer.stop()
+            self._stop_escape_listener()
+        elif not self._closing and self.isVisible():
             self._start_escape_listener()
             self._restart_autohide()
 
-    def _on_target_changed(self, *_args) -> None:
-        code = label_to_code(self.target_combo.currentText(), self.target_code)
-        if not code or code in (self.target_code, "auto"):
-            # Tanınmayan metin kutuda kalmasın; geçerli hedef dil yeniden yazılır.
-            self.set_target_display(self.target_code)
-            return
-        self.target_code = code
-        self.app.on_popup_target_changed(self, code)
-
-    def _on_swap(self) -> None:
-        if self.result and self.result.source_lang:
-            self.app.swap_popup(self)
-
-    def _copy(self) -> None:
-        if not self.result:
-            return
-        self.app.copy_text(self.result.text)
-        self._flash(self.copy_button, t("popup.copied"))
-
-    def _speak(self) -> None:
-        if not self.result:
-            return
-        speaking = self.app.speak_text(self.result.text)
-        self._flash(self.speak_button, t("common.stop") if speaking else t("common.read"))
-
-    def _save(self) -> None:
-        if not self.result:
-            return
-        saved = self.app.save_popup_word(self)
-        self._flash(
-            self.save_button,
-            t("popup.saved") if saved else t("popup.exists"),
-        )
-
-    def _flash(self, button: QPushButton, text: str, duration: int = 1300) -> None:
-        original = button.property("originalText") or button.text()
-        button.setProperty("originalText", original)
-        button.setText(text)
-        QTimer.singleShot(
-            duration,
-            lambda: self._restore_button(button, original),
-        )
-
-    @staticmethod
-    def _restore_button(button: QPushButton, text: str) -> None:
-        try:
-            button.setText(text)
-            button.setProperty("originalText", "")
-        except RuntimeError:
-            pass
-
-    # ------------------------------------------------------------------
-    def _trim_source(self, text: str) -> str:
-        text = " ".join((text or "").split())
-        if len(text) > 280:
-            text = text[:277] + "…"
-        return text
-
-    def _adjust_size(self) -> None:
-        # Stil sayfasındaki yazı boyutu ölçümden önce uygulanmış olmalı.
-        self.result_label.ensurePolished()
-        needed = self.result_label.heightForWidth(RESULT_WIDTH) + 4
-        self.result_scroll.setFixedHeight(
-            max(RESULT_MIN_HEIGHT, min(RESULT_MAX_HEIGHT, needed))
-        )
-        self.result_scroll.verticalScrollBar().setValue(0)
-        self.adjustSize()
-
-    def _show_near_cursor(self) -> None:
-        self._adjust_size()
-        cursor = QCursor.pos()
-        screen = QGuiApplication.screenAt(cursor) or QGuiApplication.primaryScreen()
-        area = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
-        width = self.width()
-        height = self.height()
-        pos_x = cursor.x() + 18
-        if pos_x + width > area.right() - 12:
-            pos_x = cursor.x() - width - 18
-        pos_y = cursor.y() + 26
-        if pos_y + height > area.bottom() - 12:
-            pos_y = cursor.y() - height - 20
-        pos_x = max(area.left() + 8, min(pos_x, area.right() - width - 8))
-        pos_y = max(area.top() + 8, min(pos_y, area.bottom() - height - 8))
-        self.move(pos_x, pos_y)
-        self.show()
-        self.raise_()
-        self._restart_autohide()
-
-    # ------------------------------------------------------------------
     def _restart_autohide(self) -> None:
         self._hide_timer.stop()
-        try:
-            seconds = int(self.app.config.get("popup_autohide_seconds") or 0)
-        except (TypeError, ValueError):
-            seconds = 0
-        if seconds > 0:
+        seconds = int(self.app.config.get("popup_autohide_seconds") or 0)
+        # Çeviri sürerken veya onay beklerken balon kendiliğinden kapanmaz.
+        waiting = self.result is None and not self._failed
+        if seconds > 0 and not self._picker_open and not waiting:
             self._hide_timer.start(seconds * 1000)
 
     def _on_autohide(self) -> None:
         if self.geometry().contains(QCursor.pos()):
-            # Sonuç, fare zaten balonun üstündeyken geldiyse okurken kapanmasın.
             self._restart_autohide()
-            return
-        self.close()
+        else:
+            self.close()
 
     def enterEvent(self, event) -> None:
         self._hide_timer.stop()
@@ -434,45 +338,36 @@ class TranslationPopup(QWidget):
         self._start_escape_listener()
 
     def _start_escape_listener(self) -> None:
-        if self._escape_started:
-            return
-        try:
+        if not self._escape_started:
             self._escape_started = self._escape_listener.start(
-                "esc",
-                self._escape_bridge.triggered.emit,
-                allow_no_modifier=True,
+                "esc", self._escape_bridge.triggered.emit, allow_no_modifier=True
             )
-        except ValueError:
-            self._escape_started = False
 
     def _stop_escape_listener(self) -> None:
-        try:
-            self._escape_listener.stop()
-        except Exception:
-            pass
+        self._escape_listener.stop()
         self._escape_started = False
 
     def eventFilter(self, obj, event) -> bool:
-        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.RightButton:
+        kind = event.type()
+        if kind == QEvent.MouseButtonPress and event.button() == Qt.RightButton:
             self.close()
             return True
-        if obj in (getattr(self, "header_title", None), getattr(self, "panel", None)):
-            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
-                self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        if obj in (self.head, self.body, self.source_label, self.source_language):
+            if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self._drag_pos = event.globalPosition().toPoint() - self.pos()
                 return True
-            if event.type() == QEvent.MouseMove and self._drag_pos is not None:
+            if kind == QEvent.MouseMove and self._drag_pos is not None:
                 self.move(event.globalPosition().toPoint() - self._drag_pos)
                 return True
-            if event.type() == QEvent.MouseButtonRelease:
+            if kind == QEvent.MouseButtonRelease:
                 self._drag_pos = None
-                return True
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_Escape:
             self.close()
-            return
-        super().keyPressEvent(event)
+        else:
+            super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
         self._hide_timer.stop()

@@ -26,17 +26,25 @@ The detailed comparison with the archived Tkinter version is in
 - [x] Private clipboard content support
 - [x] Regression tests, Windows integration tests and installer verification
 
+## 2.2.0 - New interface
+
+- [x] New main window, popup and settings, light and dark theme
+- [x] Second language, local-only mode and a warning before private data is sent
+- [x] Optional update check with explicit user consent
+- [x] First start screen; autostart is off until the user turns it on
+- [x] OCR capture and image processing without extra PowerShell processes
+- [x] main_window.py split into pages and controllers
+
 ## Next
 
 - [ ] Code signing for Windows SmartScreen reputation
-- [ ] Real multi-monitor and mixed-DPI test pass
-- [ ] Accessibility labels and full keyboard navigation
-- [ ] Optional automatic update check with explicit user consent
+- [ ] Test pass on real multi-monitor and mixed-DPI setups
+- [ ] Screen reader test pass
 - [ ] More engine integrations, considered case by case
 
 ## Quality backlog
 
-- [ ] Deterministic UI screenshot tests
+- [ ] UI screenshot comparison tests
 - [ ] Network integration tests behind an opt-in flag
 - [ ] Crash reporting and log viewer
 - [ ] Migration helper for archived Tkinter data

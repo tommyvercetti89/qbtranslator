@@ -80,8 +80,9 @@ autostart entry is left. Run it locally only in a disposable user profile.
 
 - Confirm that the onedir and portable selftests print `assets=OK`.
 - Launch the onedir build and run a manual translation.
-- Open Settings, change one field, and confirm only that section's Save button
-  becomes active.
+- Open Settings, change one field, restart the application and confirm that the
+  change was kept.
+- Switch between the light and dark theme with the settings page open.
 - Test OCR on a region with readable text.
 - Verify that no personal path appears in the About tab. It must show
   `%LOCALAPPDATA%\QBTranslator\data` unless `QB_DATA_DIR` is set.

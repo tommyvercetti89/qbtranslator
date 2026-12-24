@@ -1,4 +1,4 @@
-"""Global shortcut capture dialog."""
+"""Genel kısayol yakalama penceresi."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QVBoxLayout,
@@ -15,6 +14,8 @@ from PySide6.QtWidgets import (
 
 from qbtranslator.core.win32util import parse_hotkey
 from qbtranslator.i18n import t
+from qbtranslator.ui.settings_controller import hotkey_label
+from qbtranslator.ui.widgets import plain_label, set_state
 
 _SPECIAL_KEYS = {
     Qt.Key_Space: "space",
@@ -57,9 +58,7 @@ class HotkeyCaptureDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(10)
 
-        title = QLabel(t("hotkey.instruction"))
-        title.setObjectName("SectionTitle")
-        layout.addWidget(title)
+        layout.addWidget(plain_label(t("hotkey.instruction"), "Strong", wrap=True))
 
         self.value = QLineEdit()
         self.value.setReadOnly(True)
@@ -67,15 +66,10 @@ class HotkeyCaptureDialog(QDialog):
         self.value.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.value)
 
-        self.status = QLabel("")
-        self.status.setObjectName("Status")
-        self.status.setWordWrap(True)
+        self.status = plain_label(wrap=True)
         layout.addWidget(self.status)
 
-        note = QLabel(t("hotkey.note"))
-        note.setObjectName("Muted")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        layout.addWidget(plain_label(t("hotkey.note"), "Soft", wrap=True))
 
         buttons = QHBoxLayout()
         self.clear_button = QPushButton(t("common.clear"))
@@ -86,7 +80,7 @@ class HotkeyCaptureDialog(QDialog):
         buttons.addWidget(self.cancel_button)
         buttons.addStretch(1)
         self.save_button = QPushButton(t("common.save"))
-        self.save_button.setObjectName("Accent")
+        self.save_button.setObjectName("Primary")
         self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self.accept)
         buttons.addWidget(self.save_button)
@@ -109,18 +103,20 @@ class HotkeyCaptureDialog(QDialog):
     def spec(self) -> str:
         return self._spec
 
+    def _show_status(self, text: str, tone: str) -> None:
+        self.status.setText(text)
+        set_state(self.status, "tone", tone)
+
     def _set_spec(self, spec: str) -> None:
         self._spec = spec
-        self.value.setText(spec)
-        self.status.setText(t("hotkey.valid"))
-        self.status.setStyleSheet("color: #5ecb8a;")
+        self.value.setText(hotkey_label(spec))
+        self._show_status(t("hotkey.valid"), "ok")
         self.save_button.setEnabled(True)
 
     def _clear(self) -> None:
         self._spec = ""
         self.value.clear()
-        self.status.setText(t("hotkey.waiting"))
-        self.status.setStyleSheet("color: #8fa0b5;")
+        self._show_status(t("hotkey.waiting"), "")
         self.save_button.setEnabled(False)
 
     def _modifier_text(self, event: QKeyEvent) -> str:
@@ -151,24 +147,20 @@ class HotkeyCaptureDialog(QDialog):
             Qt.Key_Meta,
             Qt.Key_AltGr,
         }:
-            self.status.setText(t("hotkey.waiting"))
-            self.status.setStyleSheet("color: #8fa0b5;")
+            self._show_status(t("hotkey.waiting"), "")
             return
         token = key_to_token(event.key())
         if not token:
-            self.status.setText(t("hotkey.unsupported"))
-            self.status.setStyleSheet("color: #ff7b7b;")
+            self._show_status(t("hotkey.unsupported"), "error")
             return
         modifiers = self._modifier_text(event)
         if not modifiers:
-            self.status.setText(t("hotkey.modifier_required"))
-            self.status.setStyleSheet("color: #ff7b7b;")
+            self._show_status(t("hotkey.modifier_required"), "error")
             return
         spec = f"{modifiers}+{token}"
         try:
             parse_hotkey(spec)
         except ValueError as error:
-            self.status.setText(t("hotkey.invalid", error=error))
-            self.status.setStyleSheet("color: #ff7b7b;")
+            self._show_status(t("hotkey.invalid", error=error), "error")
             return
         self._set_spec(spec)

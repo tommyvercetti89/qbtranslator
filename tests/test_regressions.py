@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import builtins
 import json
-import os
 import shutil
 import tempfile
 import threading
@@ -16,13 +15,16 @@ from unittest.mock import patch
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QPushButton
+from window_case import WindowCase
 
 from qbtranslator import application, i18n
-from qbtranslator.core import autostart, ocr, storage, translator, win32util
-from qbtranslator.core.langs import label_to_code, normalize_code
+from qbtranslator.core import autostart, storage, translator, win32util
+from qbtranslator.core.langs import normalize_code
 from qbtranslator.core.translator import TranslationOutcome
 from qbtranslator.ui.hotkey_dialog import HotkeyCaptureDialog
+from qbtranslator.ui.main_window import MainWindow
 from qbtranslator.ui.study_dialog import StudyDialog
+from qbtranslator.ui.tasks import Request
 
 
 def _llm_reply(content) -> str:
@@ -141,12 +143,6 @@ class LanguageRegressionTests(unittest.TestCase):
         for code, result in expected.items():
             self.assertEqual(normalize_code(code), result, code)
 
-    def test_typed_language_names_are_understood(self) -> None:
-        for typed in ("german", "Almanca", "almanca", "DE"):
-            self.assertEqual(label_to_code(typed, "tr"), "de", typed)
-        self.assertEqual(label_to_code("zzz", "tr"), "tr")
-        self.assertEqual(label_to_code("x (../../y)", "tr"), "tr")
-
 
 class HotkeyRegressionTests(unittest.TestCase):
     def test_shortcuts_that_break_typing_or_copying_are_rejected(self) -> None:
@@ -247,21 +243,6 @@ class PlatformRegressionTests(unittest.TestCase):
             application._notify_existing(background=False)
         box.assert_not_called()
 
-    def test_ocr_retries_each_color_mode_once(self) -> None:
-        modes: list[str] = []
-
-        def preprocess(_source, _target, mode, _scale) -> str:
-            modes.append(mode)
-            return "invert" if mode == "auto" else mode
-
-        with patch.object(ocr, "capture_region_to_png", return_value=""), patch.object(
-            ocr, "ocr_image_file", return_value=("", "")
-        ), patch.object(ocr, "preprocess_image", side_effect=preprocess), patch.object(
-            ocr, "_tesseract_fallback", return_value=("", "")
-        ), patch.object(ocr.time, "sleep"):
-            ocr.recognize_region(0, 0, 100, 50)
-        self.assertEqual(modes, ["auto", "normal"])
-
 
 class DialogRegressionTests(unittest.TestCase):
     @classmethod
@@ -292,39 +273,12 @@ class DialogRegressionTests(unittest.TestCase):
             dialog.deleteLater()
 
 
-class WindowRegressionTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        os.environ["QB_DISABLE_AUTOSTART"] = "1"
-        cls.app = QApplication.instance() or QApplication([])
+class WindowRegressionTests(WindowCase):
+    config = {"ocr_enabled": True}
 
     def setUp(self) -> None:
-        from qbtranslator.ui.main_window import MainWindow
-
-        self.temp_dir = Path(tempfile.mkdtemp(prefix="qb_window_regression_"))
-        self._old_data_dir = storage.DATA_DIR
-        storage.DATA_DIR = self.temp_dir
-        config = {
-            "ui_language": "en",
-            "hotkey": "ctrl+alt+shift+f9",
-            "ocr_hotkey": "ctrl+alt+shift+f8",
-            "ocr_enabled": True,
-            "target_lang": "tr",
-            "tray_icon": False,
-            "autostart": False,
-            "popup_autohide_seconds": 0,
-        }
-        (self.temp_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
-        self.window = MainWindow()
-
-    def tearDown(self) -> None:
-        self.window._force_quit = True
-        self.window._shutdown()
-        self.window.deleteLater()
-        self.app.processEvents()
-        storage.DATA_DIR = self._old_data_dir
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-        i18n.set_language("tr")
+        super().setUp()
+        self.open_window()
 
     def test_negative_window_position_is_restored(self) -> None:
         window = self.window
@@ -338,90 +292,55 @@ class WindowRegressionTests(unittest.TestCase):
             self.assertEqual((window.geometry().x(), window.geometry().y()), (-40, 60), saved)
 
     def test_closing_ocr_overlay_releases_ocr(self) -> None:
-        self.window._on_ocr_hotkey()
-        self.assertTrue(self.window._ocr_active)
-        self.window._ocr_selector.close()
-        self.assertFalse(self.window._ocr_active)
+        popups = self.window.popups
+        popups.select_region()
+        self.assertTrue(popups._ocr_busy)
+        popups._open_selector()
+        popups.selector.overlays[0].close()
+        self.assertFalse(popups._ocr_busy)
+        self.assertIsNone(popups.selector)
 
     def test_popup_swap_keeps_default_target(self) -> None:
-        with patch.object(self.window, "_queue_translate") as queue:
-            self.window._popup_translate("hello")
-            self.window.popup.show_result(TranslationOutcome("merhaba", "en", "tr", "google"))
-            self.window.popup._on_swap()
-        self.assertEqual(queue.call_args.args[:3], ("merhaba", "tr", "en"))
+        self.window.popups.translate("hello")
+        popup = self.window.popups.popup
+        popup.show_result(TranslationOutcome("merhaba", "en", "tr", "google"))
+        popup.swap_button.click()
+        request = self.requests[-1]
+        self.assertEqual((request.text, request.source, request.target), ("merhaba", "tr", "en"))
         self.assertEqual(self.window.config["target_lang"], "tr")
 
-    def test_long_translation_can_be_scrolled(self) -> None:
-        with patch.object(self.window, "_queue_translate"):
-            self.window._popup_translate("x")
-        popup = self.window.popup
-        popup.show_result(TranslationOutcome("uzun cümle devam ediyor. " * 120, "en", "tr", "google"))
-        self.app.processEvents()
-        self.assertGreater(popup.result_label.height(), popup.result_scroll.height())
-        self.assertGreater(popup.result_scroll.verticalScrollBar().maximum(), 0)
-
-    def test_unknown_target_text_is_reverted(self) -> None:
-        combo = self.window.target_combo
-        combo.setCurrentText("german")
-        self.window._on_main_target_changed()
-        self.assertEqual(combo.currentText(), "German (de)")
-        self.assertEqual(self.window.config["target_lang"], "de")
-        combo.setCurrentText("zzz")
-        self.window._on_main_target_changed()
-        self.assertEqual(combo.currentText(), "German (de)")
-
-    def test_other_settings_apply_when_hotkey_is_taken(self) -> None:
-        window = self.window
-        window.settings_monitor.setChecked(True)
-        window.settings_hotkey.setText("ctrl+alt+shift+f7")
-        real_start = window.hotkey.start
-        attempts: list[int] = []
-
-        def start(*args, **kwargs) -> bool:
-            attempts.append(1)
-            return False if len(attempts) == 1 else real_start(*args, **kwargs)
-
-        with patch.object(window.hotkey, "start", side_effect=start):
-            window._save_general_settings()
-        self.assertEqual(window.config["hotkey"], "ctrl+alt+shift+f9")
-        self.assertTrue(window.config["clipboard_monitor"])
-        self.assertTrue(window.clipboard.is_alive())
-
     def test_clipboard_is_ignored_while_capturing(self) -> None:
-        window = self.window
-        window.config["clipboard_monitor"] = True
-        window._suppress_clipboard_until = 0
+        popups = self.window.popups
+        popups._ignore_clipboard_until = 0
         received: list[str] = []
-        window.clipboard_bridge.text.disconnect()
-        window.clipboard_bridge.text.connect(received.append)
-        window._capturing = True
-        window._on_clipboard_text("yakalanan metin")
-        window._capturing = False
-        window._on_clipboard_text("kopyalanan metin")
+        self.window.bridge.clipboard.connect(received.append)
+        popups._capturing = True
+        popups._on_clipboard_text("yakalanan metin")
+        popups._capturing = False
+        popups._on_clipboard_text("kopyalanan metin")
         self.assertEqual(received, ["kopyalanan metin"])
 
     def test_hidden_history_list_is_refreshed_lazily(self) -> None:
         window = self.window
-        with patch.object(window, "_reload_history", wraps=window._reload_history) as reload:
-            window._on_task_finished(
-                TranslationOutcome("selam", "en", "tr", "google"), 0.1, ("popup", 0, "hi", "auto", "tr")
-            )
-            reload.assert_not_called()
-            self.assertEqual(window.recent_list.count(), 1)
-            window._set_page(1)
-        self.assertEqual(window.history_list.count(), 1)
-        self.assertIn("selam", window.history_list.item(0).text())
+        window.popups.translate("hi")
+        window._on_translated(
+            TranslationOutcome("selam", "en", "tr", "google"), 0.1, self.requests[-1]
+        )
+        self.assertEqual(window.history_page.list.count(), 0)
+        self.assertFalse(window.translate_page.recent[0].isHidden())
+        window.show_page("history")
+        self.assertEqual(window.history_page.list.count(), 1)
 
     def test_running_task_is_reported(self) -> None:
         release = threading.Event()
-        with patch("qbtranslator.ui.main_window.translate", side_effect=lambda *_: release.wait(5)):
-            self.window._queue_translate("a", "en", "tr", ("popup", 0, "a", "en", "tr"))
+        with patch("qbtranslator.ui.tasks.translate", side_effect=lambda *_: release.wait(5)):
+            MainWindow.start_translation(self.window, Request("popup", 0, "a", "en", "tr"))
             deadline = time.time() + 2
             while not self.window.has_running_tasks() and time.time() < deadline:
                 time.sleep(0.01)
             self.assertTrue(self.window.has_running_tasks())
             release.set()
-            self.window.thread_pool.waitForDone(2000)
+            self.window.pool.waitForDone(2000)
         self.assertFalse(self.window.has_running_tasks())
 
 

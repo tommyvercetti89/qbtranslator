@@ -4,7 +4,6 @@ langs.py - Dil listesi ve dil kodu yardımcıları.
 
 from __future__ import annotations
 
-import re
 import unicodedata
 
 # (Türkçe ad, kod) - kodlar Google Translate ile uyumludur.
@@ -102,8 +101,6 @@ _CODE_ALIASES = {
     "zt": "zh-TW",
     "zh-hant": "zh-TW",
 }
-_CODE_PATTERN = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
-_RTL_LANGS = {"ar", "fa", "he", "ur", "yi", "ps", "sd", "ug", "ckb"}
 
 # İngilizce adlar: arayüz dili İngilizce olduğunda ve aramada alias olarak kullanılır.
 ENGLISH_NAMES = {
@@ -245,35 +242,13 @@ def language_name(code: str, ui_lang: str = "tr") -> str:
     return _LANG_NAME.get(code, _LANG_NAME.get(code.split("-")[0], code))
 
 
-def language_label(code: str, ui_lang: str = "tr", include_auto: bool = True) -> str:
-    if code == "auto":
-        if not include_auto:
-            code = "tr"
-        else:
-            return language_name("auto", ui_lang)
-    name = language_name(code, ui_lang)
-    return f"{name} ({code})"
-
-
-def source_labels(ui_lang: str = "tr") -> list[str]:
-    return [language_label(code, ui_lang) for _name, code in LANGUAGES]
-
-
-def target_labels(ui_lang: str = "tr") -> list[str]:
-    return [
-        language_label(code, ui_lang)
-        for _name, code in LANGUAGES
-        if code != "auto"
-    ]
-
-
 def filter_target_languages(
     query: str = "", ui_lang: str = "tr"
 ) -> list[tuple[str, str]]:
     """
     Hedef dilleri arama sorgusuna göre filtreler.
     Hem Türkçe hem İngilizce adlarla, Türkçe karakterler yazılmadan da eşleşir.
-    Dönüş: [(görünen etiket, kod), ...] - ortak diller önce gelecek şekilde.
+    Dönüş: [(dil adı, kod), ...] - ortak diller önce gelecek şekilde.
     """
     tokens = _fold(query).split()
     results: list[tuple[str, str]] = []
@@ -282,49 +257,5 @@ def filter_target_languages(
             continue
         haystack = language_search_key(name, code)
         if all(token in haystack for token in tokens):
-            results.append((language_label(code, ui_lang), code))
+            results.append((language_name(code, ui_lang), code))
     return results
-
-SOURCE_LABELS = [name if code == "auto" else f"{name} ({code})" for name, code in LANGUAGES]
-TARGET_LABELS = [f"{name} ({code})" for name, code in LANGUAGES if code != "auto"]
-
-
-def lang_name(code: str) -> str:
-    """Koddan Türkçe dil adı döndürür; bilinmiyorsa kodu döndürür."""
-    return language_name(code, "tr")
-
-
-def code_to_label(
-    code: str, include_auto: bool = True, ui_lang: str = "tr"
-) -> str:
-    return language_label(code, ui_lang, include_auto=include_auto)
-
-
-def label_to_code(label: str, default: str = "auto") -> str:
-    """'Türkçe (tr)', 'Turkish (tr)' veya 'Otomatik algıla' etiketinden kodu çıkarır."""
-    label = (label or "").strip()
-    if not label:
-        return default
-    for name, code in LANGUAGES:
-        if label == name or label == f"{name} ({code})":
-            return code
-    for code, name in ENGLISH_NAMES.items():
-        if label == name or label == f"{name} ({code})":
-            return code
-    # "(xx)" kalıbını dene
-    if label.endswith(")") and "(" in label:
-        code = label[label.rfind("(") + 1 : -1].strip()
-        if _CODE_PATTERN.fullmatch(code):
-            return code
-    # Elle yazılan ad veya kod: "german", "almanca", "DE"
-    typed = _fold(label)
-    for name, code in LANGUAGES:
-        if typed in (_fold(name), _fold(ENGLISH_NAMES.get(code, "")), code.lower()):
-            return code
-    matches = filter_target_languages(label)
-    return matches[0][1] if len(matches) == 1 else default
-
-
-def is_rtl(code: str) -> bool:
-    code = (code or "").lower()
-    return code in _RTL_LANGS or code.split("-")[0] in _RTL_LANGS

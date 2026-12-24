@@ -29,6 +29,22 @@ class StorageTests(unittest.TestCase):
             os.environ["QB_DATA_DIR"] = self._old_data_dir
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    def test_new_installation_is_recognized_once(self) -> None:
+        store = self.storage.Store()
+        self.assertTrue(store.is_new)
+        self.assertFalse(store.config["autostart"])
+        store.save_config()
+        self.assertFalse(self.storage.Store().is_new)
+
+    def test_unknown_choices_fall_back(self) -> None:
+        raw = {"theme": "mor", "update_check": "her saat", "second_lang": "auto", "engine": "x"}
+        (self.temp_dir / "config.json").write_text(json.dumps(raw), encoding="utf-8")
+        config = self.storage.Store().config
+        self.assertEqual(
+            (config["theme"], config["update_check"], config["second_lang"], config["engine"]),
+            ("system", "ask", "en", "google"),
+        )
+
     def test_invalid_config_types_fall_back_to_defaults(self) -> None:
         raw = {
             "hotkey": 123,

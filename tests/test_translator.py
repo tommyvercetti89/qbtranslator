@@ -229,5 +229,93 @@ class ConfigurableEngineTests(unittest.TestCase):
         )
 
 
+class SecondLanguageTests(unittest.TestCase):
+    CONFIG = {"engine": "google", "second_lang": "en"}
+
+    def setUp(self) -> None:
+        translator._cache.clear()
+
+    def test_text_already_in_target_goes_to_second_language(self) -> None:
+        replies = {"tr": ("Merhaba", "tr"), "en": ("Hello", "tr")}
+        with patch.object(
+            translator, "google_translate", side_effect=lambda _text, _source, target: replies[target]
+        ) as google:
+            outcome = translator.translate("Merhaba", "auto", "tr", self.CONFIG)
+        self.assertEqual((outcome.text, outcome.source_lang, outcome.target_lang), ("Hello", "tr", "en"))
+        self.assertEqual(google.call_args.args, ("Merhaba", "tr", "en"))
+
+    def test_other_languages_need_one_request(self) -> None:
+        with patch.object(translator, "google_translate", return_value=("Merhaba", "de")) as google:
+            outcome = translator.translate("Hallo", "auto", "tr", self.CONFIG)
+        self.assertEqual(outcome.target_lang, "tr")
+        google.assert_called_once()
+
+    def test_explicit_source_never_switches(self) -> None:
+        with patch.object(translator, "google_translate", return_value=("x", "tr")) as google:
+            translator.translate("Merhaba", "de", "tr", self.CONFIG)
+        google.assert_called_once()
+
+    def test_engine_error_for_same_language_uses_second(self) -> None:
+        def mymemory(_text, _source, target):
+            if target == "tr":
+                raise translator.SameLanguageError("aynı dil")
+            return "Hello", "tr"
+
+        with patch.object(translator, "mymemory_translate", side_effect=mymemory):
+            outcome = translator.translate(
+                "Merhaba", "auto", "tr", {**self.CONFIG, "engine": "mymemory"}
+            )
+        self.assertEqual(outcome.text, "Hello")
+
+
+class LocalOnlyTests(unittest.TestCase):
+    def test_nothing_is_sent_when_no_local_engine_is_selected(self) -> None:
+        config = {"engine": "google", "backup_engines": True, "local_only": True}
+        with patch.object(translator, "_send") as send, patch.object(
+            translator, "_http_get_google"
+        ) as google, self.assertRaises(translator.TranslationError) as caught:
+            translator.translate("gizli", "auto", "en", config)
+        send.assert_not_called()
+        google.assert_not_called()
+        self.assertIn("Yalnızca yerel", str(caught.exception))
+
+    def test_local_engine_failure_does_not_reach_backups(self) -> None:
+        config = {
+            "engine": "llm",
+            "llm_endpoint": "http://127.0.0.1:11434/v1",
+            "llm_model": "llama3.2",
+            "backup_engines": True,
+            "local_only": True,
+            "libretranslate_endpoint": "https://libretranslate.com",
+        }
+        hosts: list[str] = []
+
+        def send(request, _timeout):
+            hosts.append(urlsplit(request.full_url).hostname)
+            raise OSError("kapalı")
+
+        with patch.object(translator, "_send", side_effect=send), patch.object(
+            translator, "_http_get_google"
+        ) as google, self.assertRaises(translator.TranslationError):
+            translator.translate("gizli", "auto", "en", config)
+        self.assertEqual(set(hosts), {"127.0.0.1"})
+        google.assert_not_called()
+
+    def test_local_engine_detection(self) -> None:
+        for engine, endpoint, model, expected in (
+            ("llm", "http://localhost:11434/v1", "llama3.2", True),
+            ("llm", "http://[::1]:1234/v1", "x", True),
+            ("llm", "http://localhost:11434/v1", "gpt-oss:120b-cloud", False),
+            ("llm", "https://api.openai.com/v1", "x", False),
+            ("llm", "http://localhost.kotu.example/v1", "x", False),
+            ("llm", "http://192.168.1.5:11434/v1", "x", False),
+            ("libretranslate", "http://127.0.0.1:5000", "", True),
+            ("google", "", "", False),
+            ("lingva", "http://localhost", "", False),
+        ):
+            config = {f"{engine}_endpoint": endpoint, "llm_model": model}
+            self.assertEqual(translator.engine_is_local(engine, config), expected, (engine, endpoint, model))
+
+
 if __name__ == "__main__":
     unittest.main()

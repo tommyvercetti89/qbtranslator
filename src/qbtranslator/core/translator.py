@@ -54,17 +54,13 @@ ENGINE_LABELS = {
     "llm": "LLM",
 }
 
-ENGINE_OPTIONS = [
-    ("Google Translate (varsayılan)", "google"),
-    ("MyMemory (ücretsiz yedek)", "mymemory"),
-    ("LibreTranslate", "libretranslate"),
-    ("Lingva", "lingva"),
-    ("LLM - OpenAI uyumlu (Ollama / LM Studio / OpenAI)", "llm"),
-]
-
 
 class TranslationError(Exception):
     pass
+
+
+class SameLanguageError(TranslationError):
+    """Metin zaten hedef dilde."""
 
 
 @dataclass
@@ -193,6 +189,11 @@ def _send(request: urllib.request.Request, timeout: int) -> str:
 
 def _http_get(url: str, timeout: int = TIMEOUT) -> str:
     return _send(urllib.request.Request(url, headers=BASE_HEADERS), timeout)
+
+
+def http_get(url: str, timeout: int = TIMEOUT) -> str:
+    """Diğer modüller için: aynı şema, yönlendirme ve boyut kurallarıyla GET."""
+    return _http_get(url, timeout)
 
 
 def _http_post_json(url: str, payload: dict, headers: dict | None = None, timeout: int = TIMEOUT) -> str:
@@ -415,14 +416,6 @@ def google_translate(text: str, source: str, target: str) -> tuple[str, str]:
     return "".join(translated_parts), detected
 
 
-def detect_language(text: str) -> str:
-    """Google'ın otomatik algılamasını kullanarak dil kodunu döndürür."""
-    try:
-        _, detected = _google_once(text[:400], "auto", "en")
-        return detected or "en"
-    except Exception:
-        return "en"
-
 
 # --------------------------------------------------------------------------
 # MyMemory
@@ -486,12 +479,12 @@ def mymemory_translate(text: str, source: str, target: str) -> tuple[str, str]:
 
     if status and status != 200:
         if _is_same_language_error(detail) or _is_same_language_error(translated):
-            raise TranslationError(t("error.same_language"))
+            raise SameLanguageError(t("error.same_language"))
         raise TranslationError(detail or translated or f"MyMemory HTTP {status}")
     if not translated:
         raise TranslationError(detail or t("error.mymemory_empty"))
     if _is_same_language_error(translated):
-        raise TranslationError(t("error.same_language"))
+        raise SameLanguageError(t("error.same_language"))
     if _looks_like_mymemory_error(translated):
         raise TranslationError(detail or translated)
 
@@ -609,6 +602,28 @@ def llm_translate(
 # --------------------------------------------------------------------------
 # Motor çalıştırma + yedek zinciri
 # --------------------------------------------------------------------------
+def engine_host(engine: str, config: dict) -> str:
+    """Metnin gönderileceği sunucunun adı (arayüzde gösterilir)."""
+    fixed = {"google": "translate.googleapis.com", "mymemory": "api.mymemory.translated.net"}
+    if engine in fixed:
+        return fixed[engine]
+    try:
+        return urllib.parse.urlsplit(config.get(f"{engine}_endpoint") or "").hostname or ""
+    except ValueError:
+        return ""
+
+
+def engine_is_local(engine: str, config: dict) -> bool:
+    """Metin bu bilgisayardan çıkmadan çevrilebiliyor mu?"""
+    if engine not in ("llm", "libretranslate"):
+        return False
+    if not _is_loopback_host(engine_host(engine, config)):
+        return False
+    # Ollama'nın bulut modelleri yerel adresten çağrılır ama metni dışarı gönderir.
+    model = (config.get("llm_model") or "").strip().lower()
+    return not (engine == "llm" and model.endswith("cloud"))
+
+
 def _run_engine(engine: str, text: str, source: str, target: str, config: dict) -> TranslationOutcome:
     if engine == "google":
         translated, detected = google_translate(text, source, target)
@@ -651,11 +666,28 @@ def _run_engine(engine: str, text: str, source: str, target: str, config: dict) 
     )
 
 
+def _run_with_second(
+    engine: str, text: str, source: str, target: str, second: str, config: dict
+) -> TranslationOutcome:
+    """Metin zaten hedef dildeyse ikinci dile çevirir."""
+    try:
+        outcome = _run_engine(engine, text, source, target, config)
+    except SameLanguageError:
+        if not second:
+            raise
+    else:
+        if not second or outcome.source_lang != target:
+            return outcome
+    return _run_engine(engine, text, target, second, config)
+
+
 def translate(text: str, source: str, target: str, config: dict) -> TranslationOutcome:
     """
     Metni çevirir. cfg:
       engine            - birincil motor ("google" vb.)
       backup_engines    - True ise hata durumunda MyMemory/Lingva/LibreTranslate denenir
+      second_lang       - kaynak otomatikken metin zaten hedef dildeyse kullanılacak dil
+      local_only        - True ise metin yalnızca bu bilgisayardaki motorlara gider
     """
     text = clean_text(text).strip()
     if not text:
@@ -685,6 +717,14 @@ def translate(text: str, source: str, target: str, config: dict) -> TranslationO
         for candidate in ("mymemory", "lingva", "libretranslate", "google"):
             if candidate != engine and candidate not in order:
                 order.append(candidate)
+    if config.get("local_only"):
+        order = [candidate for candidate in order if engine_is_local(candidate, config)]
+        if not order:
+            raise TranslationError(t("error.local_only"))
+
+    second = (config.get("second_lang") or "") if source in ("", "auto") else ""
+    if second in ("auto", target):
+        second = ""
 
     # Motor ayarları değişince eski önbellek sonucu kullanılmasın.
     fingerprint = (
@@ -695,7 +735,9 @@ def translate(text: str, source: str, target: str, config: dict) -> TranslationO
         config.get("libretranslate_api_key", ""),
         config.get("lingva_endpoint", ""),
     )
-    cache_key = (engine, source, target, text, fingerprint, bool(config.get("backup_engines")))
+    cache_key = (
+        engine, source, target, second, text, fingerprint, bool(config.get("backup_engines"))
+    )
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
@@ -703,7 +745,7 @@ def translate(text: str, source: str, target: str, config: dict) -> TranslationO
     errors: list[str] = []
     for candidate in order:
         try:
-            outcome = _run_engine(candidate, text, source, target, config)
+            outcome = _run_with_second(candidate, text, source, target, second, config)
             # Yedek motorun sonucu saklanmaz; birincil motor düzelince yine o kullanılsın.
             if candidate == engine:
                 _cache_put(cache_key, outcome)

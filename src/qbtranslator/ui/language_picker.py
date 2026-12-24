@@ -1,104 +1,169 @@
-"""Searchable target language picker with accent-insensitive matching."""
+"""Aranabilir dil seçimi: düğme ve altında açılan liste."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
-    QDialog,
-    QHBoxLayout,
-    QLabel,
+    QFrame,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QVBoxLayout,
 )
 
-from qbtranslator.core.langs import filter_target_languages
-from qbtranslator.i18n import t
+from qbtranslator.core.langs import filter_target_languages, fold_text, language_name
+from qbtranslator.i18n import get_language, t
+from qbtranslator.ui.theme import palette
+from qbtranslator.ui.widgets import draw_icon, round_corners
+
+WIDTH = 280
+HEIGHT = 340
 
 
-class LanguagePickerDialog(QDialog):
-    def __init__(self, parent, current_code: str = "", ui_lang: str = "tr") -> None:
-        super().__init__(parent)
-        self.setWindowTitle(t("language_picker.title"))
-        self.setModal(True)
-        self.resize(380, 480)
-        self._ui_lang = ui_lang
-        self._selected_code = ""
+class LanguagePicker(QFrame):
+    """Türkçe veya İngilizce adla, aksan farkı gözetmeden arar."""
 
+    picked = Signal(str)
+
+    def __init__(self, parent, current: str = "", extra: tuple[tuple[str, str], ...] = ()) -> None:
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("Picker")
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setFixedSize(WIDTH, HEIGHT)
+        self._extra = extra
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(8)
-
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
         self.search = QLineEdit()
         self.search.setPlaceholderText(t("language_picker.search"))
+        self.search.setAccessibleName(t("language_picker.search"))
         self.search.textChanged.connect(self._reload)
+        self.search.returnPressed.connect(self._pick_current)
+        self.search.installEventFilter(self)
         layout.addWidget(self.search)
-
         self.list = QListWidget()
-        self.list.setWordWrap(True)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.itemDoubleClicked.connect(lambda _item: self._accept_selected())
-        self.list.itemActivated.connect(lambda _item: self._accept_selected())
+        self.list.setUniformItemSizes(True)
+        self.list.itemClicked.connect(lambda _item: self._pick_current())
+        self.list.itemActivated.connect(lambda _item: self._pick_current())
         layout.addWidget(self.list, 1)
-
-        self.count = QLabel("")
-        self.count.setObjectName("Muted")
-        layout.addWidget(self.count)
-
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        cancel = QPushButton(t("common.cancel"))
-        cancel.clicked.connect(self.reject)
-        buttons.addWidget(cancel)
-        self.ok_button = QPushButton(t("common.save"))
-        self.ok_button.setObjectName("Accent")
-        self.ok_button.setEnabled(False)
-        self.ok_button.clicked.connect(self._accept_selected)
-        buttons.addWidget(self.ok_button)
-        layout.addLayout(buttons)
-
-        self.search.returnPressed.connect(self._accept_selected)
-        self.list.currentRowChanged.connect(
-            lambda row: self.ok_button.setEnabled(row >= 0)
-        )
         self._reload()
-        if current_code:
-            for index in range(self.list.count()):
-                code = self.list.item(index).data(Qt.UserRole)
-                if code == current_code:
-                    self.list.setCurrentRow(index)
-                    self.list.scrollToItem(self.list.item(index))
-                    break
-        self.search.setFocus()
-
-    @property
-    def selected_code(self) -> str:
-        return self._selected_code
+        for row in range(self.list.count()):
+            if self.list.item(row).data(Qt.UserRole) == current:
+                self.list.setCurrentRow(row)
+                break
 
     def _reload(self) -> None:
+        query = fold_text(self.search.text())
         self.list.clear()
-        results = filter_target_languages(self.search.text(), self._ui_lang)
-        for label, code in results:
-            item = _make_item(label, code)
+        options = [(label, code) for label, code in self._extra if query in fold_text(label)]
+        options += filter_target_languages(query, get_language())
+        for label, code in options:
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, code)
             self.list.addItem(item)
-        self.count.setText(t("language_picker.count", count=len(results)))
-        self.ok_button.setEnabled(bool(results))
+        if options:
+            self.list.setCurrentRow(0)
 
-    def _accept_selected(self) -> None:
+    def _pick_current(self) -> None:
         item = self.list.currentItem()
-        if item is None and self.list.count():
-            item = self.list.item(0)
-        if item is None:
-            return
-        self._selected_code = str(item.data(Qt.UserRole) or "")
-        if self._selected_code:
-            self.accept()
+        if item is not None:
+            self.picked.emit(str(item.data(Qt.UserRole)))
+            self.close()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.search and event.type() == QEvent.KeyPress:
+            step = {Qt.Key_Down: 1, Qt.Key_Up: -1}.get(event.key())
+            if step:
+                row = self.list.currentRow() + step
+                self.list.setCurrentRow(max(0, min(self.list.count() - 1, row)))
+                return True
+        return super().eventFilter(obj, event)
+
+    def open_below(self, widget) -> None:
+        corner = widget.mapToGlobal(QPoint(0, widget.height() + 4))
+        area = widget.screen().availableGeometry()
+        x = max(area.left(), min(corner.x(), area.right() - WIDTH))
+        if corner.y() + HEIGHT > area.bottom():
+            corner.setY(max(area.top(), widget.mapToGlobal(QPoint(0, 0)).y() - HEIGHT - 4))
+        self.move(x, corner.y())
+        round_corners(self, small=True)
+        self.show()
+        self.search.setFocus()
 
 
-def _make_item(label: str, code: str):
-    from PySide6.QtWidgets import QListWidgetItem
+class LanguageButton(QPushButton):
+    """
+    Seçili dili gösteren düğme.
 
-    item = QListWidgetItem(label)
-    item.setData(Qt.UserRole, code)
-    return item
+    code_changed yalnızca kullanıcı seçiminde yayılır. on_target: turkuaz zemin.
+    """
+
+    code_changed = Signal(str)
+    opened = Signal()
+    closed = Signal()
+
+    def __init__(
+        self,
+        name: str,
+        code: str = "",
+        extra: tuple[tuple[str, str], ...] = (),
+        style: str = "Select",
+        on_target: bool = False,
+    ) -> None:
+        super().__init__()
+        self._name = name
+        self._extra = extra
+        self._on_target = on_target
+        self._code = ""
+        self._shown = ""
+        self.setObjectName(style)
+        # Stil sayfası ok için sağda yer bırakır.
+        self.setProperty("arrow", True)
+        self.clicked.connect(self._open)
+        self.set_code(code)
+
+    @property
+    def code(self) -> str:
+        return self._code
+
+    def set_code(self, code: str, detected: str = "", actual: str = "") -> None:
+        """
+        Seçimi değiştirir. Yalnızca gösterilen, seçimi değiştirmeyen diller:
+
+        detected: "otomatik" seçiliyken algılanan kaynak dil
+        actual: seçilen hedef yerine kullanılan ikinci dil
+        """
+        self._code = code
+        self._shown = detected or actual
+        ui_lang = get_language()
+        if detected:
+            text = t("language_picker.detected", language=language_name(detected, ui_lang))
+        elif actual:
+            text = language_name(actual, ui_lang)
+        else:
+            text = dict((value, label) for label, value in self._extra).get(code)
+            text = text or language_name(code, ui_lang)
+        self.setText(text)
+        self.setAccessibleName(f"{self._name}: {text}")
+
+    def _open(self) -> None:
+        picker = LanguagePicker(self, self._code, self._extra)
+        picker.picked.connect(self._on_picked)
+        picker.destroyed.connect(self.closed)
+        self.opened.emit()
+        picker.open_below(self)
+
+    def _on_picked(self, code: str) -> None:
+        if code != self._code or self._shown:
+            self.set_code(code)
+            self.code_changed.emit(code)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        color = palette().target_soft if self._on_target else palette().soft
+        draw_icon(painter, "chevron", QRectF(self.width() - 27, (self.height() - 16) / 2, 16, 16), color)
+        painter.end()
