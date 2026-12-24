@@ -36,12 +36,14 @@ class StudyDialog(QDialog):
 
         self.word = QLabel("")
         self.word.setObjectName("PageTitle")
+        self.word.setTextFormat(Qt.PlainText)
         self.word.setAlignment(Qt.AlignCenter)
         self.word.setWordWrap(True)
         layout.addWidget(self.word, 1)
 
         self.translation = QLabel("")
         self.translation.setObjectName("SectionTitle")
+        self.translation.setTextFormat(Qt.PlainText)
         self.translation.setAlignment(Qt.AlignCenter)
         self.translation.setWordWrap(True)
         layout.addWidget(self.translation, 1)
@@ -68,6 +70,14 @@ class StudyDialog(QDialog):
         close.clicked.connect(self.accept)
         buttons.addWidget(close)
         layout.addLayout(buttons)
+
+        # Odak düğmede olursa Boşluk ve ok tuşlarını düğme yutar; kart
+        # kısayolları ancak odak iletişim kutusundayken çalışır.
+        for button in (previous, self.reveal_button, next_button, speak, close):
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setAutoDefault(False)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setFocus()
 
         self._refresh()
 

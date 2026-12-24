@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import sys
 
@@ -61,7 +62,7 @@ def _notify_existing(background: bool) -> None:
         try:
             from qbtranslator.core.win32util import activate_window_by_title
 
-            activate_window_by_title(APP_TITLE)
+            shown = activate_window_by_title(APP_TITLE)
         except Exception:
             pass
     if not shown:
@@ -190,4 +191,11 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(1800, window._quit_app)
     if "--smoke-translate" in flags:
         QTimer.singleShot(800, window._smoke_translate)
-    return app.exec()
+    code = app.exec()
+    if window.has_running_tasks():
+        # Süren bir ağ isteği (LLM'de 60 saniyeye kadar) QThreadPool'un yıkımını
+        # bekletir ve uygulama görünmeden açık kalır. Kayıtlar bu noktada
+        # yazılmış, dinleyiciler kapatılmıştır.
+        logging.shutdown()
+        os._exit(code)
+    return code

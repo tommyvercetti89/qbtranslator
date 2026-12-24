@@ -34,8 +34,22 @@ Relevant reports include:
 ## Data and credentials
 
 QBTranslator is local-first and does not include telemetry. History, saved words,
-settings and optional API keys are stored in the user's local data directory.
-Translated text is sent only to the translation engine selected in Settings.
+settings and optional API keys are stored in the user's local data directory. API
+keys are encrypted with Windows DPAPI. Translated text is sent only to the
+translation engine selected in Settings, and to the backup engines after an error
+if they are enabled.
+
+Security rules for contributors:
+
+- Show text from the clipboard, OCR, history or an engine as plain text. Qt labels
+  and tooltips interpret HTML by default, and an image with a `file://server/`
+  address opens an SMB connection that can leak the user's NTLM hash. Use
+  `Qt.PlainText` and `textutil.plain_tooltip`.
+- Start external programs with an absolute path, never with a bare name.
+- Send HTTP requests through the helpers in `core/translator.py`. They limit
+  schemes, redirects and response size.
+- Pass `forget=True` to the storage layer when data is deleted, so that no copy
+  stays in the backup file.
 
 The release repository must never contain:
 

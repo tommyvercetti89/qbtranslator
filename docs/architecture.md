@@ -27,6 +27,9 @@ core/
     tray.py          Native Win32 tray icon.
     tts.py           Windows SAPI speech through PowerShell.
     ocr.py           Screen capture, Windows OCR and Tesseract fallback.
+    powershell.py    Windows PowerShell launch with an absolute system path.
+    secretbox.py     API key encryption with Windows DPAPI.
+    textutil.py      Safe handling of external text for Qt, JSON and CSV.
 
 i18n.py
     Small dependency-free catalog loader and translation helper.
@@ -48,6 +51,8 @@ i18n.py
 1. The global hotkey listener runs in its own Win32 message thread.
 2. The listener emits a Qt signal to the main thread.
 3. A capture task sends Ctrl+C to the foreground window and reads the clipboard.
+   Terminal windows receive Ctrl+Insert, because Ctrl+C would interrupt the
+   running program when nothing is selected.
 4. A translation task calls `core.translator.translate()` with a snapshot of the
    current settings.
 5. The result returns to the main thread, is added to history and is rendered in
@@ -66,7 +71,8 @@ to the main output panel instead of the popup.
 ## Clipboard flow
 
 1. `ClipboardWatcher` polls the Windows clipboard sequence number.
-2. Short text, URLs and the application's own writes are filtered.
+2. Short text, URLs, the application's own writes and content marked as private by
+   password managers are filtered.
 3. Accepted text is passed to the Qt main thread through a signal and translated
    in the popup.
 
@@ -74,7 +80,8 @@ to the main output panel instead of the popup.
 
 Settings, history and saved words are stored as JSON under
 `%LOCALAPPDATA%\QBTranslator\data`. Writes use a temporary file and atomic replace.
-The previous file is kept as a `.bak` file. Invalid settings fall back to defaults
+The previous file is kept as a `.bak` file. When records are deleted, the backup is
+rewritten too, so deleted text does not stay on disk. Invalid settings fall back to defaults
 instead of breaking startup.
 
 ## i18n

@@ -1,6 +1,6 @@
 ; QBTranslator per-user installer for Inno Setup 6.
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.0"
+  #define MyAppVersion "2.1.0"
 #endif
 
 #define MyAppName "QBTranslator"
@@ -47,5 +47,14 @@ Source: "..\dist\QBTranslator\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+[Registry]
+; The application writes this value itself. Setup only removes it on uninstall,
+; so no autorun entry is left pointing to a missing executable.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#MyAppName}"; Flags: dontcreatekey uninsdeletevalue
+
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; Close the background instance first, otherwise its files stay locked.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--quit"; Flags: runhidden skipifdoesntexist; RunOnceId: "QuitRunningInstance"

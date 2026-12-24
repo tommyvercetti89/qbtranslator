@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import html
 import http.client
+import ipaddress
 import json
 import re
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,12 +22,15 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from threading import Lock
 
-from qbtranslator.core.langs import lang_name
+from qbtranslator.core.langs import ENGLISH_NAMES, normalize_code
+from qbtranslator.core.textutil import clean_text
 from qbtranslator.i18n import t
 
 TIMEOUT = 10
 LLM_TIMEOUT = 60
 CACHE_LIMIT = 300
+MAX_TEXT_CHARS = 30_000
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 GOOGLE_ENDPOINTS = [
     "https://translate.googleapis.com/translate_a/single",
@@ -77,10 +82,117 @@ class TranslationOutcome:
 # --------------------------------------------------------------------------
 # Küçük HTTP yardımcıları
 # --------------------------------------------------------------------------
+_ssl_lock = Lock()
+_ssl_shared: ssl.SSLContext | None = None
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Sertifika deposunu her istekte yeniden yüklememek için ortak bağlam."""
+    global _ssl_shared
+    with _ssl_lock:
+        if _ssl_shared is None:
+            context = ssl.create_default_context()
+            context.set_alpn_protocols(["http/1.1"])
+            _ssl_shared = context
+        return _ssl_shared
+
+
+def _is_local_host(host: str) -> bool:
+    """Bu bilgisayar veya yerel ağ adresi mi? (alan adı çözümlemesi yapmaz)"""
+    host = (host or "").strip("[]").rstrip(".").lower()
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        pass
+    return "." not in host or host.endswith(
+        (".localhost", ".local", ".lan", ".home.arpa", ".internal")
+    )
+
+
+def _is_loopback_host(host: str) -> bool:
+    host = (host or "").strip("[]").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_url(url: str) -> urllib.parse.SplitResult:
+    """Yalnızca http/https adreslerine izin verir (file://, ftp:// vb. reddedilir)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        parts, host = None, None
+    if parts is None or parts.scheme.lower() not in ("http", "https") or not host:
+        raise TranslationError(t("error.invalid_endpoint"))
+    return parts
+
+
+def _check_key_transport(endpoint: str, api_key: str) -> None:
+    """API anahtarının internete şifresiz (http) gönderilmesini engeller."""
+    parts = _check_url(endpoint)
+    if api_key and parts.scheme.lower() == "http" and not _is_local_host(parts.hostname or ""):
+        raise TranslationError(t("error.insecure_key"))
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """
+    Yönlendirmeleri denetler.
+
+    urllib, Authorization başlığını yönlendirilen her sunucuya aynen iletir.
+    Gövdeli isteklerde (LLM, LibreTranslate) yönlendirme hiç izlenmez; diğer
+    isteklerde de https adresinden http adresine düşülmez.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = _check_url(newurl)
+        downgrade = req.type == "https" and target.scheme.lower() != "https"
+        if req.data is not None or downgrade:
+            raise TranslationError(
+                t("error.redirect_blocked", url=f"{target.scheme}://{target.netloc}")
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _read_limited(response) -> bytes:
+    payload = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(payload) > MAX_RESPONSE_BYTES:
+        raise TranslationError(t("error.response_too_large"))
+    return payload
+
+
+def _error_detail(error: urllib.error.HTTPError) -> str:
+    """HTTP hata gövdesindeki açıklamayı (varsa) kısaltarak döndürür."""
+    try:
+        data = json.loads(error.read(65536).decode("utf-8", "replace"))
+    except (OSError, ValueError, http.client.HTTPException):
+        return ""
+    detail = data.get("error") or data.get("message") if isinstance(data, dict) else ""
+    if isinstance(detail, dict):
+        detail = detail.get("message")
+    return " ".join(detail.split())[:200] if isinstance(detail, str) else ""
+
+
+def _send(request: urllib.request.Request, timeout: int) -> str:
+    parts = _check_url(request.full_url)
+    handlers = [_SafeRedirectHandler(), urllib.request.HTTPSHandler(context=_ssl_context())]
+    if _is_loopback_host(parts.hostname or ""):
+        # Bu bilgisayardaki sunucuya (Ollama vb.) giden metin sistem vekiline uğramasın.
+        handlers.append(urllib.request.ProxyHandler({}))
+    try:
+        with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
+            return _read_limited(response).decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        with error:
+            detail = _error_detail(error) or error.reason
+        raise TranslationError(f"HTTP {error.code} ({detail})") from error
+
+
 def _http_get(url: str, timeout: int = TIMEOUT) -> str:
-    request = urllib.request.Request(url, headers=BASE_HEADERS)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read().decode("utf-8", "replace")
+    return _send(urllib.request.Request(url, headers=BASE_HEADERS), timeout)
 
 
 def _http_post_json(url: str, payload: dict, headers: dict | None = None, timeout: int = TIMEOUT) -> str:
@@ -89,56 +201,92 @@ def _http_post_json(url: str, payload: dict, headers: dict | None = None, timeou
     merged["Content-Type"] = "application/json"
     if headers:
         merged.update(headers)
-    request = urllib.request.Request(url, data=body, headers=merged, method="POST")
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read().decode("utf-8", "replace")
+    return _send(
+        urllib.request.Request(url, data=body, headers=merged, method="POST"), timeout
+    )
+
+
+def _parse_json(raw: str, engine: str) -> dict:
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise TranslationError(t("error.invalid_response", engine=engine)) from exc
+    if not isinstance(data, dict):
+        raise TranslationError(t("error.invalid_response", engine=engine))
+    return data
 
 
 # --------------------------------------------------------------------------
 # Google için kalıcı HTTPS bağlantısı
 # (her istekte TLS el sıkışmasını tekrarlamamak için)
 # --------------------------------------------------------------------------
-_keepalive_lock = Lock()
-_keepalive_connections: dict[str, http.client.HTTPSConnection] = {}
-_proxy_configured = bool(
-    urllib.request.getproxies().get("https") or urllib.request.getproxies().get("http")
-)
+MAX_IDLE_CONNECTIONS = 2
+_idle_lock = Lock()
+_idle_connections: dict[str, list[http.client.HTTPSConnection]] = {}
+
+
+def _proxy_configured() -> bool:
+    # Her istekte bakılır; VPN/vekil ayarı değişince yeniden başlatma gerekmesin.
+    proxies = urllib.request.getproxies()
+    return bool(proxies.get("https") or proxies.get("http"))
+
+
+def _take_idle(host: str) -> http.client.HTTPSConnection | None:
+    with _idle_lock:
+        pool = _idle_connections.get(host)
+        return pool.pop() if pool else None
+
+
+def _keep_idle(host: str, connection: http.client.HTTPSConnection) -> None:
+    with _idle_lock:
+        pool = _idle_connections.setdefault(host, [])
+        if len(pool) < MAX_IDLE_CONNECTIONS:
+            pool.append(connection)
+            return
+    connection.close()
 
 
 def _http_get_google(url: str, timeout: int = TIMEOUT) -> str:
-    if _proxy_configured:
+    if _proxy_configured():
         return _http_get(url, timeout)
 
     parts = urllib.parse.urlsplit(url)
     host = parts.netloc
     path = parts.path + (("?" + parts.query) if parts.query else "")
 
-    with _keepalive_lock:
-        connection = _keepalive_connections.get(host)
-        for attempt in (1, 2):
-            try:
-                if connection is None:
-                    connection = http.client.HTTPSConnection(host, timeout=timeout)
-                    _keepalive_connections[host] = connection
-                connection.request("GET", path, headers=BASE_HEADERS)
-                response = connection.getresponse()
-                payload = response.read()
-                if response.status != 200:
-                    raise TranslationError(f"Google HTTP {response.status}")
-                return payload.decode("utf-8", "replace")
-            except TranslationError:
+    # Bağlantı istek boyunca yalnızca bu thread'e aittir; yavaş bir istek
+    # sonraki çevirileri bekletmez.
+    connection = _take_idle(host)
+    while True:
+        reused = connection is not None
+        if connection is None:
+            connection = http.client.HTTPSConnection(
+                host, timeout=timeout, context=_ssl_context()
+            )
+        try:
+            connection.request("GET", path, headers=BASE_HEADERS)
+            response = connection.getresponse()
+            payload = _read_limited(response)
+        except TimeoutError:
+            connection.close()
+            raise
+        except (http.client.HTTPException, OSError):
+            connection.close()
+            if not reused:
                 raise
-            except (http.client.HTTPException, OSError):
-                try:
-                    if connection is not None:
-                        connection.close()
-                except Exception:
-                    pass
-                _keepalive_connections.pop(host, None)
-                connection = None
-                if attempt == 2:
-                    raise
-        raise TranslationError(t("error.google_connection"))
+            # Bekleyen bağlantıyı sunucu kapatmış olabilir; yenisiyle bir kez dene.
+            connection = None
+            continue
+        except BaseException:
+            connection.close()
+            raise
+        if response.will_close:
+            connection.close()
+        else:
+            _keep_idle(host, connection)
+        if response.status != 200:
+            raise TranslationError(f"Google HTTP {response.status}")
+        return payload.decode("utf-8", "replace")
 
 
 def _friendly_error(exc: Exception) -> str:
@@ -192,7 +340,7 @@ def _google_once(text: str, source: str, target: str) -> tuple[str, str]:
     last_error: Exception | None = None
     for endpoint in GOOGLE_ENDPOINTS:
         try:
-            data = json.loads(_http_get_google(endpoint + "?" + params))
+            data = _parse_json(_http_get_google(endpoint + "?" + params), "Google")
             sentences = data.get("sentences") or []
             translated = "".join(str(item.get("trans") or "") for item in sentences)
             detected = data.get("src") or ""
@@ -244,18 +392,25 @@ def _split_chunks(text: str, limit: int = 1500) -> list[str]:
 def google_translate(text: str, source: str, target: str) -> tuple[str, str]:
     translated_parts: list[str] = []
     detected = ""
-    for index, chunk in enumerate(_split_chunks(text)):
-        part, chunk_detected = _google_once(chunk, source, target)
-        # Parçalar ayrı çevrildiğinde baştaki boşluk kaybolabilir; cümleler
-        # birbirine yapışmasın diye özgün boşluğu koru.
+    chunks = _split_chunks(text)
+    for index, chunk in enumerate(chunks):
+        core = chunk.strip()
+        if not core:
+            translated_parts.append(chunk)
+            continue
+        part, chunk_detected = _google_once(core, source, target)
+        # Parçaların başındaki ve sonundaki boşluk/satır sonu çeviride kaybolabilir;
+        # paragraflar birbirine yapışmasın diye özgün boşluk aynen korunur.
+        lead = chunk[: len(chunk) - len(chunk.lstrip())]
+        trail = chunk[len(chunk.rstrip()):]
         if (
-            index > 0
-            and chunk[:1].isspace()
-            and translated_parts
-            and not translated_parts[-1].endswith((" ", "\n"))
+            not trail
+            and index < len(chunks) - 1
+            and core.endswith(("。", "！", "？"))
+            and target.split("-")[0] not in {"zh", "ja"}
         ):
-            translated_parts.append(" ")
-        translated_parts.append(part)
+            trail = " "
+        translated_parts.append(lead + part.strip() + trail)
         detected = detected or chunk_detected
     return "".join(translated_parts), detected
 
@@ -320,8 +475,8 @@ def mymemory_translate(text: str, source: str, target: str) -> tuple[str, str]:
     )
     raw = _http_get("https://api.mymemory.translated.net/get?" + params)
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+        data = _parse_json(raw, "MyMemory")
+    except TranslationError as exc:
         raise TranslationError(t("error.mymemory_json")) from exc
 
     response_data = data.get("responseData") or {}
@@ -354,6 +509,7 @@ def libretranslate_translate(
     endpoint = (endpoint or "").strip().rstrip("/")
     if not endpoint:
         raise TranslationError(t("error.libretranslate_endpoint"))
+    _check_key_transport(endpoint, api_key)
     payload = {
         "q": text,
         "source": source or "auto",
@@ -362,7 +518,7 @@ def libretranslate_translate(
     }
     if api_key:
         payload["api_key"] = api_key
-    data = json.loads(_http_post_json(endpoint + "/translate", payload))
+    data = _parse_json(_http_post_json(endpoint + "/translate", payload), "LibreTranslate")
     translated = (data.get("translatedText") or "").strip()
     if not translated:
         raise TranslationError(str(data.get("error") or t("error.libretranslate_empty")))
@@ -378,8 +534,8 @@ def lingva_translate(text: str, source: str, target: str, endpoint: str) -> tupl
     if not endpoint:
         raise TranslationError(t("error.lingva_endpoint"))
     src = source or "auto"
-    url = f"{endpoint}/api/v1/{src}/{target}/{urllib.parse.quote(text, safe='')}"
-    data = json.loads(_http_get(url))
+    path = "/".join(urllib.parse.quote(part, safe="") for part in (src, target, text))
+    data = _parse_json(_http_get(f"{endpoint}/api/v1/{path}"), "Lingva")
     translated = (data.get("translation") or "").strip()
     if not translated:
         raise TranslationError(t("error.lingva_empty"))
@@ -390,6 +546,14 @@ def lingva_translate(text: str, source: str, target: str, endpoint: str) -> tupl
 # --------------------------------------------------------------------------
 # LLM (OpenAI uyumlu: Ollama, LM Studio, OpenAI, OpenRouter, Groq...)
 # --------------------------------------------------------------------------
+# Bazı yerel modeller (qwen3, deepseek-r1) yanıtın başına düşünme metni ekler.
+_THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
+
+
+def _english_name(code: str) -> str:
+    return ENGLISH_NAMES.get(code) or ENGLISH_NAMES.get(code.split("-")[0], code)
+
+
 def llm_translate(
     text: str,
     source: str,
@@ -404,10 +568,12 @@ def llm_translate(
         raise TranslationError(t("error.llm_endpoint"))
     if not model:
         raise TranslationError(t("error.llm_model"))
+    _check_key_transport(endpoint, api_key)
 
-    target_name = lang_name(target)
+    # İstem İngilizce olduğu için dil adları da İngilizce olmalı.
+    target_name = _english_name(target)
     if source and source != "auto":
-        instruction = f"Translate the text from {lang_name(source)} to {target_name}."
+        instruction = f"Translate the text from {_english_name(source)} to {target_name}."
     else:
         instruction = f"Translate the text to {target_name}."
 
@@ -426,12 +592,15 @@ def llm_translate(
         "temperature": 0.1,
     }
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
-    data = json.loads(_http_post_json(endpoint + "/chat/completions", payload, headers, LLM_TIMEOUT))
+    raw = _http_post_json(endpoint + "/chat/completions", payload, headers, LLM_TIMEOUT)
+    data = _parse_json(raw, "LLM")
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
         raise TranslationError(t("error.llm_format"))
-    translated = (content or "").strip()
+    if content is not None and not isinstance(content, str):
+        raise TranslationError(t("error.llm_format"))
+    translated = _THINK_BLOCK.sub("", content or "").strip()
     if not translated:
         raise TranslationError(t("error.llm_empty"))
     return translated, source or "auto"
@@ -473,7 +642,7 @@ def _run_engine(engine: str, text: str, source: str, target: str, config: dict) 
     if not translated:
         raise TranslationError(t("error.engine_empty"))
 
-    detected = detected or (source if source and source != "auto" else "")
+    detected = normalize_code(detected or (source if source and source != "auto" else ""))
     return TranslationOutcome(
         text=translated,
         source_lang=detected,
@@ -488,9 +657,13 @@ def translate(text: str, source: str, target: str, config: dict) -> TranslationO
       engine            - birincil motor ("google" vb.)
       backup_engines    - True ise hata durumunda MyMemory/Lingva/LibreTranslate denenir
     """
-    text = (text or "").strip()
+    text = clean_text(text).strip()
     if not text:
         raise TranslationError(t("error.empty_text"))
+    if len(text) > MAX_TEXT_CHARS:
+        raise TranslationError(
+            t("error.text_too_long", count=len(text), limit=MAX_TEXT_CHARS)
+        )
     if not target:
         raise TranslationError(t("error.target_missing"))
     if target == "auto":
@@ -531,7 +704,9 @@ def translate(text: str, source: str, target: str, config: dict) -> TranslationO
     for candidate in order:
         try:
             outcome = _run_engine(candidate, text, source, target, config)
-            _cache_put(cache_key, outcome)
+            # Yedek motorun sonucu saklanmaz; birincil motor düzelince yine o kullanılsın.
+            if candidate == engine:
+                _cache_put(cache_key, outcome)
             return outcome
         except Exception as exc:
             errors.append(f"{ENGINE_LABELS.get(candidate, candidate)}: {_friendly_error(exc)}")

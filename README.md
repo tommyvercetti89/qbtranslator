@@ -1,6 +1,6 @@
 # QBTranslator
 
-**Version 2.0.0. A fast, local-first Windows desktop translator built with PySide6.**
+**Version 2.1.0. A fast, local-first Windows desktop translator built with PySide6.**
 
 QBTranslator translates text selected in any application with a global shortcut and
 shows the result beside the cursor. It can also read a screen region with OCR and
@@ -197,11 +197,16 @@ temporary directory on launch, so its first start is slightly slower.
 ## Privacy and security
 
 - No telemetry, analytics or background uploads are included.
-- Translated text is sent only to the engine selected in Settings.
+- Translated text is sent only to the engine selected in Settings. If backup
+  engines are enabled, it is also sent to MyMemory, Lingva, LibreTranslate and
+  Google in turn after an error. Keep them off when you use a local LLM for privacy.
+- Clipboard monitoring skips content that password managers mark as private.
 - History, saved words, window state and settings remain under
   `%LOCALAPPDATA%\QBTranslator\data`, unless `QB_DATA_DIR` overrides the location.
-- API keys are stored in the local `config.json` only. Protect your Windows account
-  and data directory if you use private endpoints.
+- API keys are encrypted with Windows DPAPI in the local `config.json`. They can
+  only be read by the same Windows account on the same computer.
+- API keys are never sent over plain HTTP to internet hosts and are never forwarded
+  to another server through a redirect.
 - The application does not bundle Google, MyMemory, LibreTranslate, Lingva or LLM
   services. Their terms and privacy policies apply when you use them.
 - Release binaries are unsigned. Verify the SHA-256 hashes published with each

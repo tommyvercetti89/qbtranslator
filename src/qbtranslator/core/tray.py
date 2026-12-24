@@ -206,6 +206,10 @@ user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
 user32.GetCursorPos.restype = wintypes.BOOL
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+user32.AllowSetForegroundWindow.restype = wintypes.BOOL
 
 shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 shell32.Shell_NotifyIconW.restype = wintypes.BOOL
@@ -283,6 +287,7 @@ class TrayIcon:
         self._thread: threading.Thread | None = None
         self._hwnd: int | None = None
         self._hicon = None
+        self._owns_icon = False
         self._nid: NOTIFYICONDATAW | None = None
         self._available = False
         self._ready = threading.Event()
@@ -351,17 +356,14 @@ class TrayIcon:
             self._ready.set()
             if _active_tray is self:
                 _active_tray = None
-            if self._nid is not None:
-                try:
-                    shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
-                except Exception:
-                    pass
-                self._nid = None
+            self._remove_icon()
             if self._hicon:
-                try:
-                    user32.DestroyIcon(self._hicon)
-                except Exception:
-                    pass
+                # LoadIconW ile gelen paylaşımlı sistem simgesi yok edilmez.
+                if self._owns_icon:
+                    try:
+                        user32.DestroyIcon(self._hicon)
+                    except Exception:
+                        pass
                 self._hicon = None
             if self._hwnd:
                 try:
@@ -370,8 +372,18 @@ class TrayIcon:
                     pass
                 self._hwnd = None
 
+    def _remove_icon(self) -> None:
+        nid, self._nid = self._nid, None
+        if nid is None:
+            return
+        try:
+            shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------
     def _load_icon(self):
+        self._owns_icon = True
         if getattr(sys, "frozen", False):
             large = wintypes.HICON()
             small = wintypes.HICON()
@@ -381,6 +393,8 @@ class TrayIcon:
                 )
                 if count:
                     handle = small.value or large.value
+                    if small.value and large.value:
+                        user32.DestroyIcon(large)
                     if handle:
                         return handle
             except Exception:
@@ -394,6 +408,7 @@ class TrayIcon:
             if handle:
                 return handle
 
+        self._owns_icon = False
         return user32.LoadIconW(None, IDI_APPLICATION)
 
     def _add_icon(self) -> bool:
@@ -435,6 +450,8 @@ class TrayIcon:
             self._readd_icon()
             return 0
         if msg == WM_CLOSE:
+            # Simge, sahibi olan pencere yok edilmeden önce kaldırılmalı.
+            self._remove_icon()
             user32.DestroyWindow(hwnd)
             return 0
         if msg == WM_DESTROY:
@@ -527,6 +544,12 @@ def _post_to_tray(message_name: str) -> bool:
         hwnd = user32.FindWindowW(TRAY_CLASS_NAME, None)
         if not hwnd:
             return False
+        # Çalışan örneğe penceresini öne getirme izni ver; yoksa Windows
+        # yalnızca görev çubuğu düğmesini yakıp söndürür.
+        process_id = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+        if process_id.value:
+            user32.AllowSetForegroundWindow(process_id.value)
         message = user32.RegisterWindowMessageW(message_name)
         return bool(user32.PostMessageW(hwnd, message, 0, 0))
     except Exception:

@@ -1,6 +1,6 @@
 # QBTranslator
 
-**Sürüm 2.0.0. PySide6 ile yazılmış hızlı ve yerel öncelikli Windows çeviri uygulaması.**
+**Sürüm 2.1.0. PySide6 ile yazılmış hızlı ve yerel öncelikli Windows çeviri uygulaması.**
 
 [English README](README.md)
 
@@ -73,9 +73,15 @@ Tek dosya sürüm ilk açılışta geçici dizine çıkarma yaptığı için bir
 ## Gizlilik
 
 - Telemetri veya arka plan yüklemesi yoktur.
-- Çevrilen metin yalnızca Ayarlar'da seçilen motora gönderilir.
+- Çevrilen metin yalnızca Ayarlar'da seçilen motora gönderilir. Yedek motorlar
+  açıksa hata durumunda sırayla MyMemory, Lingva, LibreTranslate ve Google'a da
+  gider. Gizlilik için yerel LLM kullanıyorsanız yedek motorları kapalı tutun.
+- Pano izleme, parola yöneticilerinin gizli işaretlediği içeriği atlar.
 - Geçmiş, kelimeler ve ayarlar `%LOCALAPPDATA%\QBTranslator\data` altında tutulur.
-- API anahtarları yalnızca yerel `config.json` dosyasında saklanır.
+- API anahtarları yerel `config.json` dosyasında Windows DPAPI ile şifrelenir;
+  yalnızca aynı bilgisayardaki aynı Windows hesabı okuyabilir.
+- API anahtarları internetteki sunuculara şifresiz (http) bağlantıyla gönderilmez ve
+  yönlendirmeyle başka bir sunucuya aktarılmaz.
 
 ## Lisans
 

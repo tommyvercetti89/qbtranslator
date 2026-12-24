@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -29,6 +30,7 @@ class TranslationDetailDialog(QDialog):
 
         meta_label = QLabel(meta)
         meta_label.setObjectName("Muted")
+        meta_label.setTextFormat(Qt.PlainText)
         layout.addWidget(meta_label)
 
         layout.addWidget(QLabel(t("common.source")))

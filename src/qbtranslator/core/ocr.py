@@ -17,9 +17,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from qbtranslator.core import powershell
 from qbtranslator.i18n import t
-
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 CAPTURE_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -81,8 +80,10 @@ if ($mode -eq 'invert') { $invert = $true }
 elseif ($mode -eq 'normal') { $invert = $false }
 else { $invert = ($avg -lt 110) }
 
-$destW = [Math]::Min(6000, $src.Width * $scale)
-$destH = [Math]::Min(6000, $src.Height * $scale)
+# Tek oran kullanılır; geniş seçimlerde metnin en-boy oranı bozulmasın.
+$factor = [Math]::Min([double]$scale, [Math]::Min(6000 / $src.Width, 6000 / $src.Height))
+$destW = [Math]::Max(1, [int]($src.Width * $factor))
+$destH = [Math]::Max(1, [int]($src.Height * $factor))
 $dst = New-Object System.Drawing.Bitmap($destW, $destH)
 $g = [System.Drawing.Graphics]::FromImage($dst)
 $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
@@ -112,6 +113,7 @@ $dst.Save($env:QB_OCR_IMAGE_OUT, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose()
 $dst.Dispose()
 $src.Dispose()
+if ($invert) { 'invert' } else { 'normal' }
 """
 
 OCR_SCRIPT = r"""
@@ -192,59 +194,53 @@ if (-not $text -or $text.Trim().Length -eq 0) {
 # ----------------------------------------------------------------------
 # OCR
 # ----------------------------------------------------------------------
-def _run_powershell(script: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
+def _run_powershell(script: str, variables: dict, timeout: int) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ],
-        env=env,
+        powershell.command(script),
+        env=powershell.environment(variables),
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
-        creationflags=CREATE_NO_WINDOW,
+        creationflags=powershell.CREATE_NO_WINDOW,
     )
+
+
+def _error_line(result: subprocess.CompletedProcess, fallback: str) -> str:
+    """PowerShell hata çıktısından yalnızca açıklama satırını alır."""
+    for line in (result.stderr or result.stdout or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return fallback
 
 
 def capture_region_to_png(x: int, y: int, width: int, height: int, path: str) -> str:
     """Ekranın belirtilen bölgesini PNG olarak kaydeder. Hata varsa mesaj döndürür."""
-    env = os.environ.copy()
-    env.update(
-        {
-            "QB_OCR_X": str(int(x)),
-            "QB_OCR_Y": str(int(y)),
-            "QB_OCR_W": str(int(width)),
-            "QB_OCR_H": str(int(height)),
-            "QB_OCR_IMAGE": path,
-        }
-    )
+    env = {
+        "QB_OCR_X": str(int(x)),
+        "QB_OCR_Y": str(int(y)),
+        "QB_OCR_W": str(int(width)),
+        "QB_OCR_H": str(int(height)),
+        "QB_OCR_IMAGE": path,
+    }
     try:
         result = _run_powershell(CAPTURE_SCRIPT, env, timeout=30)
     except Exception as error:
         return str(error)
     if result.returncode != 0 or not os.path.exists(path):
-        return (result.stderr or result.stdout or t("ocr.error.capture")).strip()
+        return _error_line(result, t("ocr.error.capture"))
     return ""
 
 
 def ocr_image_file(path: str, language: str = "auto") -> tuple[str, str]:
     """Bir görüntü dosyasındaki metni Windows OCR ile tanır: (metin, hata)."""
     out_path = path + ".txt"
-    env = os.environ.copy()
-    env.update(
-        {
-            "QB_OCR_IMAGE": path,
-            "QB_OCR_OUT": out_path,
-            "QB_OCR_LANG": language or "auto",
-        }
-    )
+    env = {
+        "QB_OCR_IMAGE": path,
+        "QB_OCR_OUT": out_path,
+        "QB_OCR_LANG": language or "auto",
+    }
     try:
         result = _run_powershell(OCR_SCRIPT, env, timeout=60)
     except Exception as error:
@@ -263,14 +259,37 @@ def ocr_image_file(path: str, language: str = "auto") -> tuple[str, str]:
             except OSError:
                 pass
 
-    error_message = (result.stderr or result.stdout or "").strip()
-    if not error_message:
-        error_message = t("ocr.error.engine_missing")
-    return "", error_message.splitlines()[-1] if error_message else t("ocr.error.generic")
+    return "", _error_line(result, t("ocr.error.engine_missing"))
+
+
+def _find_tesseract() -> str:
+    """
+    Tesseract'ı tam yoluyla bulur.
+
+    shutil.which önce çalışma klasörüne baktığı için kullanılmaz. Windows
+    kurulum paketi PATH'e eklenmediğinden standart klasörler de denenir.
+    """
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    for variable, parts in (
+        ("ProgramFiles", ("Tesseract-OCR",)),
+        ("ProgramFiles(x86)", ("Tesseract-OCR",)),
+        ("LOCALAPPDATA", ("Programs", "Tesseract-OCR")),
+    ):
+        base = os.environ.get(variable)
+        if base:
+            folders.append(os.path.join(base, *parts))
+    for folder in folders:
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        candidate = os.path.join(folder, "tesseract.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
 
 
 def _tesseract_fallback(path: str, language: str = "auto") -> tuple[str, str]:
-    executable = shutil.which("tesseract")
+    executable = _find_tesseract()
     if not executable:
         return "", t("ocr.error.tesseract_missing")
 
@@ -284,7 +303,7 @@ def _tesseract_fallback(path: str, language: str = "auto") -> tuple[str, str]:
             encoding="utf-8",
             errors="replace",
             timeout=60,
-            creationflags=CREATE_NO_WINDOW,
+            creationflags=powershell.CREATE_NO_WINDOW,
         )
 
     attempts: list[list[str]] = []
@@ -429,23 +448,24 @@ def cleanup_temp_captures() -> None:
 def preprocess_image(
     source: str, target: str, mode: str = "auto", scale: int = 2
 ) -> str:
-    """OCR öncesi görüntüyü büyütür / renkleri çevirir. Hata mesajı döndürür."""
-    env = os.environ.copy()
-    env.update(
-        {
-            "QB_OCR_IMAGE": source,
-            "QB_OCR_IMAGE_OUT": target,
-            "QB_OCR_MODE": mode,
-            "QB_OCR_SCALE": str(max(1, int(scale))),
-        }
-    )
+    """
+    OCR öncesi görüntüyü büyütür / renkleri çevirir.
+
+    Dönüş: uygulanan mod ("invert" veya "normal"); başarısızsa boş string.
+    """
+    env = {
+        "QB_OCR_IMAGE": source,
+        "QB_OCR_IMAGE_OUT": target,
+        "QB_OCR_MODE": mode,
+        "QB_OCR_SCALE": str(max(1, int(scale))),
+    }
     try:
         result = _run_powershell(PREPROCESS_SCRIPT, env, timeout=60)
-    except Exception as error:
-        return str(error)
+    except Exception:
+        return ""
     if result.returncode != 0 or not os.path.exists(target):
-        return (result.stderr or result.stdout or t("ocr.error.preprocess")).strip()
-    return ""
+        return ""
+    return "invert" if "invert" in (result.stdout or "") else "normal"
 
 
 def recognize_region(
@@ -479,9 +499,13 @@ def recognize_region(
         # İlk deneme boşsa görüntüyü büyüt ve renk modlarını dene
         scale = 3 if width < 450 or height < 140 else 2
         processed_paths: list[str] = []
-        for index, mode in enumerate(("auto", "invert", "normal")):
+        mode = "auto"
+        for index in range(2):
             processed = str(temp_dir / f"processed_{index}.png")
-            if preprocess_image(image_path, processed, mode, scale):
+            applied = preprocess_image(image_path, processed, mode, scale)
+            # "auto" iki moddan birini uygular; ikinci turda yalnızca diğeri denenir.
+            mode = "normal" if applied == "invert" else "invert"
+            if not applied:
                 continue
             processed_paths.append(processed)
             candidate, _ = ocr_image_file(processed, language)
@@ -489,7 +513,7 @@ def recognize_region(
                 return candidate, ""
 
         # Windows OCR hâlâ boşsa Tesseract yedeğini dene
-        for candidate_path in [image_path] + processed_paths[:2]:
+        for candidate_path in [image_path, *processed_paths]:
             fallback_text, _fallback_error = _tesseract_fallback(candidate_path, language)
             if fallback_text:
                 return fallback_text, ""
