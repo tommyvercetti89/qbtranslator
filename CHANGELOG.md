@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [2.2.0] - Unreleased
+## [2.2.0] - 2026-12-24
 
 ### Added
 
@@ -44,7 +44,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Performance
 
 - Screen capture and image processing for OCR run inside the application. Windows OCR
-  needs one PowerShell process instead of two to six
+  needs one PowerShell process instead of two to six. On a GitHub Windows runner,
+  reading a short line took 0.5 seconds instead of 1.3, and an area without text took
+  0.55 seconds instead of 3.1
+- On the same runner, the application started in 0.43 seconds instead of 0.53 and used
+  44 MB of private memory instead of 51
 
 ## [2.1.0] - 2026-12-24
 

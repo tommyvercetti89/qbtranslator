@@ -67,7 +67,9 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(t("app.name"))
         self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
-        self.resize(1040, 680)
+        # Küçük ekranda varsayılan boyut görev çubuğunun altına taşmasın.
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        self.resize(min(1040, screen.width() - 40), min(680, screen.height() - 60))
 
         self.bridge = Bridge(self)
         self.pool = QThreadPool(self)

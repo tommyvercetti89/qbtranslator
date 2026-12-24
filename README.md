@@ -168,12 +168,12 @@ tests/                 Automated tests
 ## Performance and footprint
 
 The release build is deliberately restricted to the Qt modules used by the
-application. Typical measurements for version 2.1.0:
+application. Typical measurements for version 2.2.0:
 
 | Artifact | Size |
 |---|---:|
-| Onedir directory | about 60.6 MB |
-| Onedir ZIP | about 24.5 MB |
+| Onedir directory | about 60.7 MB |
+| Onedir ZIP | about 24.6 MB |
 | Portable single file | about 24.5 MB |
 
 The onedir package is recommended: it starts faster and uses less temporary disk
